@@ -15,6 +15,7 @@ createApp({
   allowedOrigin: process.env.ALLOWED_ORIGIN || 'http://localhost:3100',
   hourlyLimitPerIp: Number(process.env.HOURLY_LIMIT_PER_IP || 5),
   dailyLimit: Number(process.env.DAILY_LIMIT || 100),
+  dailyGenerationsPerIp: Number(process.env.DAILY_GENERATIONS_PER_IP || 1),
   maxConcurrent: Number(process.env.MAX_CONCURRENT || 3),
   trustProxy: process.env.TRUST_PROXY === '1',
 }).listen(port, () => console.log(`광고 시안 서버 :${port} (${adapter.name})`))

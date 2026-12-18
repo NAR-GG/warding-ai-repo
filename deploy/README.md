@@ -39,6 +39,7 @@ docker stats --no-stream
    TRUST_PROXY=1
    HOURLY_LIMIT_PER_IP=5
    DAILY_LIMIT=100
+   DAILY_GENERATIONS_PER_IP=1
    MAX_CONCURRENT=3
    GEMINI_API_KEY=<서버에서 입력>
    ```

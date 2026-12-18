@@ -5,10 +5,10 @@ import { createApp } from './app.ts'
 import { MAX_IMAGE_BYTES, type ImageAdapter } from './image/adapter.ts'
 import { mockAdapter } from './image/mock.ts'
 
-type Options = { adapter?: ImageAdapter; hourlyLimitPerIp?: number; maxConcurrent?: number }
+type Options = { adapter?: ImageAdapter; hourlyLimitPerIp?: number; maxConcurrent?: number; dailyGenerationsPerIp?: number }
 
-async function start({ adapter = mockAdapter(), hourlyLimitPerIp = 5, maxConcurrent = 3 }: Options = {}) {
-  const server = createApp({ adapter, allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp, dailyLimit: 100, maxConcurrent })
+async function start({ adapter = mockAdapter(), hourlyLimitPerIp = 5, maxConcurrent = 3, dailyGenerationsPerIp = 100 }: Options = {}) {
+  const server = createApp({ adapter, allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp, dailyLimit: 100, dailyGenerationsPerIp, maxConcurrent })
   await new Promise<void>((resolve) => server.listen(0, resolve))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   const post = (body: unknown) =>
@@ -257,7 +257,7 @@ test('같은 포스터의 수정이 처리 중이면 새 수정은 409 busy이�
 
 test('프록시를 믿을 때만 X-Forwarded-For 마지막 값으로 IP 한도를 센다', async () => {
   const run = async (trustProxy: boolean) => {
-    const server = createApp({ adapter: mockAdapter(), allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp: 1, dailyLimit: 100, maxConcurrent: 5, trustProxy })
+    const server = createApp({ adapter: mockAdapter(), allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp: 1, dailyLimit: 100, dailyGenerationsPerIp: 100, maxConcurrent: 5, trustProxy })
     await new Promise<void>((resolve) => server.listen(0, resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const post = async (ip: string) =>
@@ -282,6 +282,47 @@ test('원본이 먼저 밀려나도 남은 수정 결과에서 계속 수정할 
     assert.equal((await poll(app.base, revised)).revisions, 1)
     assert.equal((await fetch(`${app.base}/api/ad-drafts/${original}`)).status, 404)
     assert.equal((await revise(revised)).status, 202)
+  } finally {
+    app.close()
+  }
+})
+
+test('IP당 하루 한 장: 두 번째 생성은 daily_limit 429 이고 수정은 계속 된다', async () => {
+  const app = await start({ dailyGenerationsPerIp: 1 })
+  try {
+    const first = await app.post(valid)
+    assert.equal(first.status, 202)
+    const { id } = (await first.json()) as { id: string }
+    const second = await app.post(valid)
+    assert.equal(second.status, 429)
+    assert.deepEqual(await second.json(), { error: 'daily_limit' })
+    assert.equal((await poll(app.base, id)).status, 'done')
+    const revised = await fetch(`${app.base}/api/ad-drafts/${id}/revisions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: '제목을 더 크게' }),
+    })
+    assert.equal(revised.status, 202)
+  } finally {
+    app.close()
+  }
+})
+
+test('생성이 실패하면 하루 한 장 횟수를 돌려준다', async () => {
+  let calls = 0
+  const adapter: ImageAdapter = {
+    name: 'flaky',
+    async generate(input) {
+      calls++
+      if (calls === 1) throw new Error('boom')
+      return mockAdapter().generate(input)
+    },
+  }
+  const app = await start({ adapter, dailyGenerationsPerIp: 1 })
+  try {
+    const first = (await (await app.post(valid)).json()) as { id: string }
+    assert.equal((await poll(app.base, first.id)).status, 'failed')
+    assert.equal((await app.post(valid)).status, 202)
   } finally {
     app.close()
   }
