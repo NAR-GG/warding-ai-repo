@@ -33,7 +33,7 @@ test('비율이 16의 배수 크기로 바뀐다', () => {
 test('수정 프롬프트는 요청을 따옴표로 담고 나머지는 그대로 두라고 지시한다', () => {
   const prompt = buildRevisionPrompt('제목을 더 크게')
   assert.match(prompt, /"제목을 더 크게"/)
-  assert.match(prompt, /requested change always takes priority/)
+  assert.match(prompt, /requested change takes priority/)
   assert.match(prompt, /Keep everything the request does not mention exactly the same/)
 })
 
