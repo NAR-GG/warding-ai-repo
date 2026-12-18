@@ -269,3 +269,20 @@ test('프록시를 믿을 때만 X-Forwarded-For 마지막 값으로 IP 한도�
   assert.deepEqual(await run(true), [202, 202, 429])
   assert.deepEqual(await run(false), [202, 429, 429])
 })
+
+test('원본이 먼저 밀려나도 남은 수정 결과에서 계속 수정할 수 있다', async () => {
+  const app = await start({ hourlyLimitPerIp: 100, maxConcurrent: 5 })
+  const revise = (id: string) =>
+    fetch(`${app.base}/api/ad-drafts/${id}/revisions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ instruction: '수정' }) })
+  try {
+    const original = ((await (await app.post(valid)).json()) as { id: string }).id
+    await poll(app.base, original)
+    for (let i = 0; i < 19; i++) await poll(app.base, ((await (await app.post(valid)).json()) as { id: string }).id)
+    const revised = ((await (await revise(original)).json()) as { id: string }).id
+    assert.equal((await poll(app.base, revised)).revisions, 1)
+    assert.equal((await fetch(`${app.base}/api/ad-drafts/${original}`)).status, 404)
+    assert.equal((await revise(revised)).status, 202)
+  } finally {
+    app.close()
+  }
+})

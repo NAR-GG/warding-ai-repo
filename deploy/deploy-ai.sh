@@ -33,20 +33,20 @@ wait_healthy() {
   return 1
 }
 
+[ -r "$ENV_FILE" ] || { echo "env file not found: $ENV_FILE" >&2; exit 1; }
 docker pull "$IMAGE"
-start "$IMAGE"
 
-if wait_healthy; then
+if start "$IMAGE" && wait_healthy; then
   echo "deployed $IMAGE"
   exit 0
 fi
 
 docker logs --tail 50 "$NAME" || true
 if [ -n "$previous" ]; then
-  start "$previous"
-  echo "health check failed; restored $previous" >&2
+  start "$previous" || true
+  echo "deploy failed; restored $previous" >&2
 else
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  echo "health check failed; no previous container" >&2
+  echo "deploy failed; no previous container" >&2
 fi
 exit 1

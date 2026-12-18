@@ -29,7 +29,7 @@ const JOB_TTL = 30 * 60_000
 const MAX_BODY = 6 * 1024 * 1024
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024
 const MAX_REVISIONS = 3
-const MAX_STORED_IMAGES = 40
+const MAX_STORED_IMAGES = 20
 const INSTRUCTION = /^[^\p{C}"“”<>\\]{1,100}$/u
 const TEXT = /^[^\p{C}"“”<>\\]{1,40}$/u
 const PHOTO = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
@@ -102,8 +102,9 @@ export function createApp(options: AppOptions) {
   const today: number[] = []
   let running = 0
   function drop(key: string) {
+    const root = jobs.get(key)?.root
     jobs.delete(key)
-    chains.delete(key)
+    if (root && ![...jobs.values()].some((entry) => entry.root === root)) chains.delete(root)
   }
 
   function trim() {
