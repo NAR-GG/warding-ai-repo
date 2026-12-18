@@ -206,7 +206,11 @@ export function createApp(options: AppOptions) {
         const refused = admit(req, now)
         if (refused) return send(refused, { error: refused === 503 ? 'busy' : 'rate_limited' })
         generated.set(ip, [...used, now])
-        const refund = () => generated.set(ip, (generated.get(ip) ?? []).filter((time) => time !== now))
+        const refund = () => {
+          const list = generated.get(ip) ?? []
+          const at = list.indexOf(now)
+          if (at >= 0) list.splice(at, 1)
+        }
         const prompt = buildPrompt(input.style, { ratio: PRODUCTS[input.product].ratio, poster: input.poster.texts })
         const id = randomUUID()
         chains.set(id, { count: 0, pending: false })
