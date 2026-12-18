@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dimensions } from './image/ratio.ts'
-import { KINDS, STYLES, buildPrompt, type Style } from './prompts.ts'
-import { PRODUCTS, type Product } from './products.ts'
-import { buildTemplate } from './template.ts'
+import { KINDS, STYLES, buildPrompt, buildRevisionPrompt, type Style } from './prompts.ts'
 
 test('모든 스타일 프롬프트가 주제·배경·스타일·디테일 순서로 구조화되고 글자·사람 금지 규칙을 가진다', () => {
   for (const style of Object.keys(STYLES) as Style[]) {
@@ -23,7 +21,7 @@ test('주제마다 스타일이 3개 이상 있다', () => {
 })
 
 test('강조색을 스타일 줄에 넣는다', () => {
-  assert.match(buildPrompt('champion', { ratio: '3:4', accent: 'red' }), /Style: .*using red as the main accent colour/)
+  assert.match(buildPrompt('y2k', { ratio: '3:4', accent: 'red' }), /Style: .*using red as the main accent colour/)
 })
 
 test('비율이 16의 배수 크기로 바뀐다', () => {
@@ -32,34 +30,21 @@ test('비율이 16의 배수 크기로 바뀐다', () => {
   assert.deepEqual(dimensions('21:9'), { width: 1024, height: 432 })
 })
 
-test('모든 광고 규격 템플릿에 배경·인물·제목·부제 레이어가 있고 캔버스 안에 들어간다', () => {
-  for (const product of Object.keys(PRODUCTS) as Product[]) {
-    const template = buildTemplate({ kind: 'debut', product, fill: '#FFFFFF', name: '테스트', years: 3, background: 'bg.png' })
-    assert.deepEqual(
-      template.layers.map((layer) => layer.role),
-      ['background', 'cutout', 'headline', 'subcopy'],
-    )
-    assert.equal(template.width, PRODUCTS[product].width)
-    assert.equal(template.height, PRODUCTS[product].height)
-    for (const layer of template.layers) {
-      assert.ok(layer.x >= 0 && layer.x + layer.width <= template.width, `${product} ${layer.role} 가로`)
-      assert.ok(layer.y >= 0 && layer.y <= template.height, `${product} ${layer.role} 세로`)
-    }
-    const headline = template.layers.find((layer) => layer.role === 'headline')
-    assert.equal(headline?.type === 'text' && headline.text, '테스트님, 데뷔 3주년!')
-    assert.equal(headline?.type === 'text' && headline.fill, '#FFFFFF')
-  }
+test('수정 프롬프트는 요청을 따옴표로 담고 나머지는 그대로 두라고 지시한다', () => {
+  const prompt = buildRevisionPrompt('제목을 더 크게')
+  assert.match(prompt, /"제목을 더 크게"/)
+  assert.match(prompt, /keep everything else exactly the same/)
 })
 
 test('포스터 모드는 Text 섹션에 문구를 그대로 담고 사진 참조·비율별 구도를 지시하며 글자 금지 규칙은 뺀다', () => {
-  const prompt = buildPrompt('midnight', { ratio: '21:9', poster: { headline: 'HAPPY DEFT DAY', date: '1996.10.23' } })
+  const prompt = buildPrompt('y2k', { ratio: '21:9', poster: { headline: 'HAPPY DEFT DAY', date: '1996.10.23' } })
   const titles = prompt.split('\n').map((line) => line.split(':')[0])
   assert.deepEqual(titles, ['Subject', 'Context', 'Style', 'Details', 'Text', 'Constraints'])
   assert.match(prompt, /attached photo/)
   assert.match(prompt, /headline \(largest\): "HAPPY DEFT DAY"/)
   assert.match(prompt, /date \(small\): "1996.10.23"/)
   assert.doesNotMatch(prompt, /note \(small\)/)
-  assert.match(prompt, /silver chrome/)
+  assert.match(prompt, /pearl beads/)
   assert.match(prompt, /middle 50%/)
   assert.doesNotMatch(prompt, /No text, no letters/)
 })
