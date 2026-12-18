@@ -20,6 +20,7 @@ export type AppOptions = {
   hourlyLimitPerIp: number
   dailyLimit: number
   maxConcurrent: number
+  trustProxy?: boolean
 }
 
 const HOUR = 3_600_000
@@ -28,7 +29,7 @@ const JOB_TTL = 30 * 60_000
 const MAX_BODY = 6 * 1024 * 1024
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024
 const MAX_REVISIONS = 3
-const MAX_STORED_IMAGES = 40
+const MAX_STORED_IMAGES = 20
 const INSTRUCTION = /^[^\p{C}"“”<>\\]{1,100}$/u
 const TEXT = /^[^\p{C}"“”<>\\]{1,40}$/u
 const PHOTO = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
@@ -88,6 +89,12 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+function clientIp(req: IncomingMessage, trustProxy: boolean) {
+  const forwarded = trustProxy ? req.headers['x-forwarded-for'] : undefined
+  const last = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded)?.split(',').pop()?.trim()
+  return last || req.socket.remoteAddress || 'unknown'
+}
+
 export function createApp(options: AppOptions) {
   const jobs = new Map<string, Entry>()
   const chains = new Map<string, Chain>()
@@ -95,8 +102,9 @@ export function createApp(options: AppOptions) {
   const today: number[] = []
   let running = 0
   function drop(key: string) {
+    const root = jobs.get(key)?.root
     jobs.delete(key)
-    chains.delete(key)
+    if (root && ![...jobs.values()].some((entry) => entry.root === root)) chains.delete(root)
   }
 
   function trim() {
@@ -157,7 +165,7 @@ export function createApp(options: AppOptions) {
 
   function admit(req: IncomingMessage, now: number) {
     if (running >= options.maxConcurrent) return 503
-    if (!allow(req.socket.remoteAddress ?? 'unknown', now)) return 429
+    if (!allow(clientIp(req, options.trustProxy ?? false), now)) return 429
     return null
   }
 

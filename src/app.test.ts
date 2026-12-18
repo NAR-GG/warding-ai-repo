@@ -254,3 +254,35 @@ test('같은 포스터의 수정이 처리 중이면 새 수정은 409 busy이�
     app.close()
   }
 })
+
+test('프록시를 믿을 때만 X-Forwarded-For 마지막 값으로 IP 한도를 센다', async () => {
+  const run = async (trustProxy: boolean) => {
+    const server = createApp({ adapter: mockAdapter(), allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp: 1, dailyLimit: 100, maxConcurrent: 5, trustProxy })
+    await new Promise<void>((resolve) => server.listen(0, resolve))
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const post = async (ip: string) =>
+      (await fetch(`${base}/api/ad-drafts`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `9.9.9.9, ${ip}` }, body: JSON.stringify(valid) })).status
+    const statuses = [await post('1.1.1.1'), await post('2.2.2.2'), await post('1.1.1.1')]
+    server.close()
+    return statuses
+  }
+  assert.deepEqual(await run(true), [202, 202, 429])
+  assert.deepEqual(await run(false), [202, 429, 429])
+})
+
+test('원본이 먼저 밀려나도 남은 수정 결과에서 계속 수정할 수 있다', async () => {
+  const app = await start({ hourlyLimitPerIp: 100, maxConcurrent: 5 })
+  const revise = (id: string) =>
+    fetch(`${app.base}/api/ad-drafts/${id}/revisions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ instruction: '수정' }) })
+  try {
+    const original = ((await (await app.post(valid)).json()) as { id: string }).id
+    await poll(app.base, original)
+    for (let i = 0; i < 19; i++) await poll(app.base, ((await (await app.post(valid)).json()) as { id: string }).id)
+    const revised = ((await (await revise(original)).json()) as { id: string }).id
+    assert.equal((await poll(app.base, revised)).revisions, 1)
+    assert.equal((await fetch(`${app.base}/api/ad-drafts/${original}`)).status, 404)
+    assert.equal((await revise(revised)).status, 202)
+  } finally {
+    app.close()
+  }
+})
