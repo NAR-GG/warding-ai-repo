@@ -5,15 +5,12 @@ import { MAX_IMAGE_BYTES } from './image/adapter.ts'
 import { geminiAdapter } from './image/gemini.ts'
 import { PRODUCTS, type Product } from './products.ts'
 import { STYLES, buildPrompt, type Style } from './prompts.ts'
-import { buildTemplate } from './template.ts'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     product: { type: 'string', default: 'popup' },
     accent: { type: 'string' },
-    name: { type: 'string', default: '선수' },
-    years: { type: 'string', default: '1' },
     out: { type: 'string', default: 'out' },
     photo: { type: 'string' },
     headline: { type: 'string' },
@@ -23,7 +20,7 @@ const { values, positionals } = parseArgs({
 })
 
 const [style] = positionals
-const usage = `사용법: pnpm gen <${Object.keys(STYLES).join('|')}> [--product ${Object.keys(PRODUCTS).join('|')}] [--accent 색] [--name 이름] [--years 숫자] [--photo 사진경로 --headline 제목 [--date 날짜] [--note 문구]]`
+const usage = `사용법: pnpm gen <${Object.keys(STYLES).join('|')}> [--product ${Object.keys(PRODUCTS).join('|')}] [--accent 색] [--photo 사진경로 --headline 제목 [--date 날짜] [--note 문구]]`
 
 if (!Object.hasOwn(STYLES, style) || !Object.hasOwn(PRODUCTS, values.product)) {
   console.error(usage)
@@ -31,7 +28,6 @@ if (!Object.hasOwn(STYLES, style) || !Object.hasOwn(PRODUCTS, values.product)) {
 }
 
 const product = values.product as Product
-const definition = STYLES[style as Style]
 const MIME: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
 const ratio = PRODUCTS[product].ratio
 const photoMime = values.photo ? MIME[extname(values.photo).toLowerCase()] : undefined
@@ -56,15 +52,6 @@ try {
   const base = `${values.out}/${style}-${product}-${Date.now()}`
   await mkdir(values.out, { recursive: true })
   await writeFile(`${base}.${extension}`, image.data)
-  const template = buildTemplate({
-    kind: definition.kind,
-    product,
-    fill: definition.fill,
-    name: values.name,
-    years: Number(values.years),
-    background: `${base}.${extension}`,
-  })
-  await writeFile(`${base}.template.json`, JSON.stringify(template, null, 2))
   console.log(`${adapter.name}: ${base}.${extension} (${((Date.now() - started) / 1000).toFixed(1)}초)`)
 } catch (error) {
   console.error(`실패 - ${error instanceof Error ? error.message : error}`)

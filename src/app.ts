@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage } from 'node:http'
-import { MAX_IMAGE_BYTES, type ImageAdapter, type ReferencePhoto } from './image/adapter.ts'
+import { MAX_IMAGE_BYTES, type GeneratedImage, type ImageAdapter, type ReferencePhoto } from './image/adapter.ts'
 import { PRODUCTS, type Product } from './products.ts'
-import { KINDS, STYLES, buildPrompt, type Kind, type PosterTexts, type Style } from './prompts.ts'
-import { buildTemplate, type AdTemplate } from './template.ts'
+import { STYLES, buildPrompt, buildRevisionPrompt, type PosterTexts, type Style } from './prompts.ts'
 
-type Job =
-  | { status: 'pending' }
-  | { status: 'done'; template: AdTemplate }
-  | { status: 'failed'; error: string }
+type Meta = { product: Product; root: string; revision: boolean }
+
+type Entry = Meta & { createdAt: number; status: 'pending' | 'done' | 'failed'; image?: GeneratedImage; counted: boolean }
+
+type Chain = { count: number; pending: boolean }
 
 type Poster = { texts: PosterTexts; photo: ReferencePhoto }
 
-type Input = { kind: Kind; style: Style; product: Product; name: string; years: number; accent?: string; poster?: Poster }
+type Input = { style: Style; product: Product; poster: Poster }
 
 export type AppOptions = {
   adapter: ImageAdapter
@@ -27,7 +27,9 @@ const DAY = 24 * HOUR
 const JOB_TTL = 30 * 60_000
 const MAX_BODY = 6 * 1024 * 1024
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024
-const ACCENT = /^[\p{L}\p{N} #]{1,20}$/u
+const MAX_REVISIONS = 3
+const MAX_STORED_IMAGES = 40
+const INSTRUCTION = /^[^\p{C}"“”<>\\]{1,100}$/u
 const TEXT = /^[^\p{C}"“”<>\\]{1,40}$/u
 const PHOTO = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
 
@@ -55,17 +57,20 @@ function parsePoster(texts: unknown, photo: unknown): Poster | null | undefined 
 
 function parseInput(body: unknown): Input | null {
   if (typeof body !== 'object' || body === null) return null
-  const { kind, style, product, name, years = 1, accent, texts, photo } = body as Record<string, unknown>
-  if (typeof kind !== 'string' || !Object.hasOwn(KINDS, kind)) return null
+  const { style, product, texts, photo } = body as Record<string, unknown>
   if (typeof style !== 'string' || !Object.hasOwn(STYLES, style)) return null
-  if (STYLES[style as Style].kind !== kind) return null
   if (typeof product !== 'string' || !Object.hasOwn(PRODUCTS, product)) return null
-  if (typeof name !== 'string' || name.trim().length < 1 || name.trim().length > 20) return null
-  if (typeof years !== 'number' || !Number.isInteger(years) || years < 1 || years > 50) return null
-  if (accent !== undefined && (typeof accent !== 'string' || !ACCENT.test(accent))) return null
   const poster = parsePoster(texts, photo)
-  if (poster === null) return null
-  return { kind: kind as Kind, style: style as Style, product: product as Product, name: name.trim(), years, accent, poster }
+  if (!poster) return null
+  return { style: style as Style, product: product as Product, poster }
+}
+
+function parseInstruction(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null) return null
+  const { instruction } = body as Record<string, unknown>
+  if (typeof instruction !== 'string') return null
+  const text = instruction.trim()
+  return INSTRUCTION.test(text) ? text : null
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -84,13 +89,24 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 export function createApp(options: AppOptions) {
-  const jobs = new Map<string, { job: Job; createdAt: number }>()
+  const jobs = new Map<string, Entry>()
+  const chains = new Map<string, Chain>()
   const hits = new Map<string, number[]>()
   const today: number[] = []
   let running = 0
+  function drop(key: string) {
+    jobs.delete(key)
+    chains.delete(key)
+  }
+
+  function trim() {
+    const stored = [...jobs].filter(([, entry]) => entry.image)
+    while (stored.length > MAX_STORED_IMAGES) drop(stored.shift()![0])
+  }
+
   const sweep = setInterval(() => {
     const now = Date.now()
-    for (const [key, value] of jobs) if (now - value.createdAt > JOB_TTL) jobs.delete(key)
+    for (const [key, value] of jobs) if (now - value.createdAt > JOB_TTL) drop(key)
   }, 60_000)
   sweep.unref()
 
@@ -104,27 +120,45 @@ export function createApp(options: AppOptions) {
     return true
   }
 
-  async function run(id: string, input: Input) {
+  function view(entry: Entry) {
+    if (entry.status === 'done' && entry.image) {
+      const chain = chains.get(entry.root)
+      if (chain && entry.revision && !entry.counted) {
+        entry.counted = true
+        chain.count++
+      }
+      const { data, mime } = entry.image
+      return { status: 'done', image: `data:${mime};base64,${data.toString('base64')}`, revisions: chain?.count ?? 0, maxRevisions: MAX_REVISIONS }
+    }
+    return entry.status === 'failed' ? { status: 'failed', error: 'generation_failed' } : { status: 'pending' }
+  }
+
+  async function run(id: string, meta: Meta, prompt: string, photo: ReferencePhoto) {
     try {
-      const { ratio } = PRODUCTS[input.product]
-      const prompt = buildPrompt(input.style, { ratio, accent: input.accent, poster: input.poster?.texts })
-      const image = await options.adapter.generate({ prompt, ratio, photo: input.poster?.photo })
+      const image = await options.adapter.generate({ prompt, ratio: PRODUCTS[meta.product].ratio, photo })
       if (image.data.length > MAX_IMAGE_BYTES) throw new Error('generated image is too large')
-      const template = buildTemplate({
-        kind: input.kind,
-        product: input.product,
-        fill: STYLES[input.style].fill,
-        name: input.name,
-        years: input.years,
-        background: `data:${image.mime};base64,${image.data.toString('base64')}`,
-      })
-      jobs.set(id, { job: { status: 'done', template }, createdAt: Date.now() })
+      jobs.set(id, { ...meta, status: 'done', image, counted: false, createdAt: Date.now() })
+      trim()
     } catch (error) {
       console.error(`[${options.adapter.name}] 생성 실패`, error instanceof Error ? error.message : error)
-      jobs.set(id, { job: { status: 'failed', error: 'generation_failed' }, createdAt: Date.now() })
+      jobs.set(id, { ...meta, status: 'failed', counted: false, createdAt: Date.now() })
     } finally {
       running--
+      const chain = chains.get(meta.root)
+      if (chain && meta.revision) chain.pending = false
     }
+  }
+
+  function begin(now: number, meta: Meta, id = randomUUID()) {
+    jobs.set(id, { ...meta, status: 'pending', counted: false, createdAt: now })
+    running++
+    return id
+  }
+
+  function admit(req: IncomingMessage, now: number) {
+    if (running >= options.maxConcurrent) return 503
+    if (!allow(req.socket.remoteAddress ?? 'unknown', now)) return 429
+    return null
   }
 
   const server = createServer(async (req, res) => {
@@ -149,21 +183,42 @@ export function createApp(options: AppOptions) {
         if (running >= options.maxConcurrent) return send(503, { error: 'busy' })
         const input = parseInput(await readJson(req))
         if (!input) return send(400, { error: 'invalid_input' })
-        if (running >= options.maxConcurrent) return send(503, { error: 'busy' })
         const now = Date.now()
-        if (!allow(req.socket.remoteAddress ?? 'unknown', now)) return send(429, { error: 'rate_limited' })
-        for (const [key, value] of jobs) if (now - value.createdAt > JOB_TTL) jobs.delete(key)
+        const refused = admit(req, now)
+        if (refused) return send(refused, { error: refused === 503 ? 'busy' : 'rate_limited' })
+        const prompt = buildPrompt(input.style, { ratio: PRODUCTS[input.product].ratio, poster: input.poster.texts })
         const id = randomUUID()
-        jobs.set(id, { job: { status: 'pending' }, createdAt: now })
-        running++
-        void run(id, input)
+        chains.set(id, { count: 0, pending: false })
+        const meta = { product: input.product, root: id, revision: false }
+        begin(now, meta, id)
+        void run(id, meta, prompt, input.poster.photo)
+        return send(202, { id })
+      }
+
+      const revise = url.pathname.match(/^\/api\/ad-drafts\/([\w-]+)\/revisions$/)
+      if (req.method === 'POST' && revise) {
+        const instruction = parseInstruction(await readJson(req))
+        const source = jobs.get(revise[1])
+        const chain = source && chains.get(source.root)
+        if (!source || !chain) return send(404, { error: 'not_found' })
+        if (!instruction) return send(400, { error: 'invalid_input' })
+        if (source.status !== 'done' || !source.image) return send(409, { error: 'not_ready' })
+        if (chain.count >= MAX_REVISIONS) return send(409, { error: 'revision_limit' })
+        if (chain.pending) return send(409, { error: 'busy' })
+        const now = Date.now()
+        const refused = admit(req, now)
+        if (refused) return send(refused, { error: refused === 503 ? 'busy' : 'rate_limited' })
+        chain.pending = true
+        const meta = { product: source.product, root: source.root, revision: true }
+        const id = begin(now, meta)
+        void run(id, meta, buildRevisionPrompt(instruction), { data: source.image.data, mime: source.image.mime })
         return send(202, { id })
       }
 
       const match = url.pathname.match(/^\/api\/ad-drafts\/([\w-]+)$/)
       if (req.method === 'GET' && match) {
         const entry = jobs.get(match[1])
-        return entry ? send(200, entry.job) : send(404, { error: 'not_found' })
+        return entry ? send(200, view(entry)) : send(404, { error: 'not_found' })
       }
 
       send(404, { error: 'not_found' })
