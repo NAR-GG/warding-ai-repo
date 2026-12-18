@@ -6,7 +6,9 @@ export type ReferencePhoto = { data: Buffer; mime: string }
 
 export type ImageRequest = { prompt: string; ratio: Ratio; photo?: ReferencePhoto }
 
-export type GeneratedImage = { data: Buffer; mime: string }
+export type GenerationInfo = { finishReason?: string; hasText: boolean }
+
+export type GeneratedImage = { data: Buffer; mime: string; info?: GenerationInfo }
 
 export type ImageAdapter = {
   name: string

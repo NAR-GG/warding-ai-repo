@@ -24,11 +24,15 @@ export function geminiAdapter(
         ],
         config: { imageConfig: { aspectRatio: ratio } },
       })
-      const part = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)
-      if (!part?.inlineData?.data) throw new Error('gemini 응답에 이미지가 없습니다')
+      const candidate = response.candidates?.[0]
+      const parts = candidate?.content?.parts ?? []
+      const info = { finishReason: candidate?.finishReason, hasText: parts.some((p) => typeof p.text === 'string' && p.text.trim() !== '') }
+      const part = parts.find((p) => p.inlineData?.data)
+      if (!part?.inlineData?.data) throw new Error(`gemini 응답에 이미지가 없습니다 (finishReason=${info.finishReason ?? 'none'}, text=${info.hasText})`)
       return {
         data: Buffer.from(part.inlineData.data, 'base64'),
         mime: part.inlineData.mimeType ?? 'image/png',
+        info,
       }
     },
   }

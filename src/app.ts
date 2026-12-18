@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage } from 'node:http'
 import { MAX_IMAGE_BYTES, type GeneratedImage, type ImageAdapter, type ReferencePhoto } from './image/adapter.ts'
 import { PRODUCTS, type Product } from './products.ts'
@@ -9,6 +9,8 @@ type Meta = { product: Product; root: string; revision: boolean }
 type Entry = Meta & { createdAt: number; status: 'pending' | 'done' | 'failed'; image?: GeneratedImage; counted: boolean }
 
 type Chain = { count: number; pending: boolean }
+
+const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 
 type Poster = { texts: PosterTexts; photo: ReferencePhoto }
 
@@ -152,6 +154,15 @@ export function createApp(options: AppOptions) {
     try {
       const image = await options.adapter.generate({ prompt, ratio: PRODUCTS[meta.product].ratio, photo })
       if (image.data.length > MAX_IMAGE_BYTES) throw new Error('generated image is too large')
+      if (meta.revision) {
+        const input = sha256(photo.data)
+        const output = sha256(image.data)
+        const unchanged = input === output
+        console.log(
+          `[${options.adapter.name}] 수정 결과 id=${id} in=${input} out=${output} finishReason=${image.info?.finishReason ?? 'n/a'} text=${image.info?.hasText ?? 'n/a'} unchanged=${unchanged}`,
+        )
+        if (unchanged) throw new Error('수정 결과가 입력 이미지와 같습니다')
+      }
       jobs.set(id, { ...meta, status: 'done', image, counted: false, createdAt: Date.now() })
       trim()
     } catch (error) {
