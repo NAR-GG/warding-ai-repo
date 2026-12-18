@@ -20,6 +20,7 @@ export type AppOptions = {
   hourlyLimitPerIp: number
   dailyLimit: number
   maxConcurrent: number
+  trustProxy?: boolean
 }
 
 const HOUR = 3_600_000
@@ -86,6 +87,12 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   } catch {
     return null
   }
+}
+
+function clientIp(req: IncomingMessage, trustProxy: boolean) {
+  const forwarded = trustProxy ? req.headers['x-forwarded-for'] : undefined
+  const last = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded)?.split(',').pop()?.trim()
+  return last || req.socket.remoteAddress || 'unknown'
 }
 
 export function createApp(options: AppOptions) {
@@ -157,7 +164,7 @@ export function createApp(options: AppOptions) {
 
   function admit(req: IncomingMessage, now: number) {
     if (running >= options.maxConcurrent) return 503
-    if (!allow(req.socket.remoteAddress ?? 'unknown', now)) return 429
+    if (!allow(clientIp(req, options.trustProxy ?? false), now)) return 429
     return null
   }
 
