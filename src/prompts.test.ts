@@ -33,7 +33,8 @@ test('비율이 16의 배수 크기로 바뀐다', () => {
 test('수정 프롬프트는 요청을 따옴표로 담고 나머지는 그대로 두라고 지시한다', () => {
   const prompt = buildRevisionPrompt('제목을 더 크게')
   assert.match(prompt, /"제목을 더 크게"/)
-  assert.match(prompt, /keep everything else exactly the same/)
+  assert.match(prompt, /requested change always takes priority/)
+  assert.match(prompt, /Keep everything the request does not mention exactly the same/)
 })
 
 test('포스터 모드는 Text 섹션에 문구를 그대로 담고 사진 참조·비율별 구도를 지시하며 글자 금지 규칙은 뺀다', () => {
