@@ -53,7 +53,7 @@ export function discordRelay(webhookUrl: string, fetchImpl: Fetch = fetch, sleep
       prune(now)
       let session = sessions.get(sessionId)
       if (!session) {
-        if (sessions.size >= MAX_SESSIONS) return
+        if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string)
         session = { threadId: null, failed: false, count: 0, touched: now, tail: Promise.resolve() }
         sessions.set(sessionId, session)
       }

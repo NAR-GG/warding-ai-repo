@@ -400,3 +400,12 @@ test('relay 경로: 설정이 없으면 503, 잘못된 입력은 400, 정상은 
   }
   assert.deepEqual(sent, ['session-abc123|user|hi'])
 })
+
+test('디스코드: 세션이 가득 차면 가장 오래된 세션을 내보내고 새 세션은 받는다', async () => {
+  const { calls, fetchImpl } = fakeDiscord()
+  const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
+  for (let i = 0; i < 501; i++) relay.send(`session-${String(i).padStart(4, '0')}`, 'user', '안녕')
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(calls.length, 501)
+})
+
