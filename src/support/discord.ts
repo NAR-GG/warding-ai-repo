@@ -41,7 +41,10 @@ export function discordRelay(webhookUrl: string, fetchImpl: Fetch = fetch, sleep
         await sleep(Math.min(Number(body.retry_after) || 1, 5) * 1000)
         continue
       }
-      if (!response.ok) throw new Error(`discord ${response.status}`)
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => ({}))) as { code?: number; message?: string }
+        throw new Error(`discord ${response.status} code=${detail.code ?? '-'} ${String(detail.message ?? '').slice(0, 120)}`)
+      }
       return (await response.json()) as { channel_id?: string }
     }
     throw new Error('discord 429')

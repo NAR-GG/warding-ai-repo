@@ -27,6 +27,12 @@ function asRecord(body: unknown): Record<string, unknown> {
   return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {}
 }
 
+function multilineText(value: unknown, max: number) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed.length <= max && !/[^\P{C}\n\r\t]/u.test(trimmed) ? trimmed : null
+}
+
 function text(value: unknown, max: number) {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -68,7 +74,7 @@ export function createSupportRoutes(deps: SupportDeps) {
       if (!deps.relay) return send(503, { error: 'unavailable' }), true
       if (!allowRelay(ip, Date.now())) return send(429, { error: 'rate_limited' }), true
       const session = typeof body.session === 'string' && SESSION_ID.test(body.session) ? body.session : null
-      const message = text(body.text, MAX_RELAY)
+      const message = multilineText(body.text, MAX_RELAY)
       if (!session || !message || (body.from !== 'user' && body.from !== 'bot')) return send(400, { error: 'invalid_input' }), true
       deps.relay.send(session, body.from, message)
       send(202, { ok: true })

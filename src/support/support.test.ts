@@ -471,3 +471,32 @@ test('경로 응답에 messages 와 escalate 가 들어 있다', async () => {
   }
 })
 
+test('relay 경로: 줄바꿈이 있는 글은 받고 다른 제어문자는 거절한다', async () => {
+  const sent: string[] = []
+  const relay = { send: (_s: string, _f: string, text: string) => void sent.push(text) }
+  const app = await start({ hourlyLimitPerIp: 60, relay } as never)
+  try {
+    const base = { session: 'session-abc123', from: 'bot' }
+    assert.equal((await app.post('/api/support/relay', { ...base, text: '첫 줄\n둘째 줄\n\n셋째 줄' })).status, 202)
+    assert.equal((await app.post('/api/support/relay', { ...base, text: '나쁜\u0000글' })).status, 400)
+    assert.deepEqual(sent, ['첫 줄\n둘째 줄\n\n셋째 줄'])
+  } finally {
+    app.close()
+  }
+})
+
+test('디스코드: 실패 이유 코드와 메시지를 로그에 남긴다', async () => {
+  const errors: unknown[][] = []
+  const original = console.error
+  console.error = (...args: unknown[]) => void errors.push(args)
+  try {
+    const { fetchImpl } = fakeDiscord(() => Response.json({ code: 220003, message: 'Webhooks can only create threads in forum channels' }, { status: 400 }))
+    const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
+    relay.send('session-abc123', 'user', '안녕')
+    await flush()
+  } finally {
+    console.error = original
+  }
+  assert.match(String(errors[0][1]), /400 code=220003 Webhooks can only create threads/)
+})
+
