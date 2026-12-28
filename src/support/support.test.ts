@@ -246,6 +246,7 @@ async function start(support: Parameters<typeof createApp>[0]['support']) {
     allowedOrigin: 'http://localhost:3100',
     hourlyLimitPerIp: 5,
     dailyLimit: 100,
+    dailyGenerationsPerIp: 100,
     maxConcurrent: 3,
     support,
   })

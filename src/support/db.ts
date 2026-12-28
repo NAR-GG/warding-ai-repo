@@ -102,5 +102,6 @@ export function mysqlPoolFromEnv(env: NodeJS.ProcessEnv = process.env): Pool | n
     connectTimeout: 5000,
     waitForConnections: true,
     queueLimit: 20,
+    ssl: env.SUPPORT_DB_SSL === 'true' ? { minVersion: 'TLSv1.2' } : env.SUPPORT_DB_SSL === 'insecure' ? { rejectUnauthorized: false } : undefined,
   })
 }
