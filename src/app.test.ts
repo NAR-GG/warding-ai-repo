@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { createApp } from './app.ts'
 import { MAX_IMAGE_BYTES, type ImageAdapter } from './image/adapter.ts'
 import { mockAdapter } from './image/mock.ts'
 
-type Options = { adapter?: ImageAdapter; hourlyLimitPerIp?: number; maxConcurrent?: number }
+type Options = { adapter?: ImageAdapter; hourlyLimitPerIp?: number; maxConcurrent?: number; dailyGenerationsPerIp?: number }
 
-async function start({ adapter = mockAdapter(), hourlyLimitPerIp = 5, maxConcurrent = 3 }: Options = {}) {
-  const server = createApp({ adapter, allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp, dailyLimit: 100, maxConcurrent })
+// 호출마다 출력이 달라지는 mock 을 래퍼 어댑터들이 공유한다
+const shared = mockAdapter()
+
+async function start({ adapter = mockAdapter(), hourlyLimitPerIp = 5, maxConcurrent = 3, dailyGenerationsPerIp = 100 }: Options = {}) {
+  const server = createApp({ adapter, allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp, dailyLimit: 100, dailyGenerationsPerIp, maxConcurrent })
   await new Promise<void>((resolve) => server.listen(0, resolve))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   const post = (body: unknown) =>
@@ -82,7 +86,7 @@ test('동시 생성 상한을 넘으면 503이고 끝나면 다시 받는다', a
     name: 'slow',
     async generate(request) {
       await gate
-      return mockAdapter().generate(request)
+      return shared.generate(request)
     },
   }
   const app = await start({ adapter: slow, maxConcurrent: 1 })
@@ -124,7 +128,7 @@ test('포스터 모드는 사진과 문구를 어댑터에 넘긴다', async () 
     name: 'spy',
     async generate(request) {
       seen = request
-      return mockAdapter().generate(request)
+      return shared.generate(request)
     },
   }
   const app = await start({ adapter: spy })
@@ -174,7 +178,7 @@ test('수정 요청은 이전 결과를 어댑터에 넘기고 3번까지만 받
     name: 'spy',
     async generate(request) {
       seen.push(request)
-      return mockAdapter().generate(request)
+      return shared.generate(request)
     },
   }
   const app = await start({ adapter: spy, hourlyLimitPerIp: 20 })
@@ -236,7 +240,7 @@ test('같은 포스터의 수정이 처리 중이면 새 수정은 409 busy이�
     name: 'slow-revision',
     async generate(request) {
       if (++calls > 1) await gate
-      return mockAdapter().generate(request)
+      return shared.generate(request)
     },
   }
   const app = await start({ adapter: slowRevision, hourlyLimitPerIp: 20 })
@@ -257,7 +261,7 @@ test('같은 포스터의 수정이 처리 중이면 새 수정은 409 busy이�
 
 test('프록시를 믿을 때만 X-Forwarded-For 마지막 값으로 IP 한도를 센다', async () => {
   const run = async (trustProxy: boolean) => {
-    const server = createApp({ adapter: mockAdapter(), allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp: 1, dailyLimit: 100, maxConcurrent: 5, trustProxy })
+    const server = createApp({ adapter: mockAdapter(), allowedOrigin: 'http://localhost:3100', hourlyLimitPerIp: 1, dailyLimit: 100, dailyGenerationsPerIp: 100, maxConcurrent: 5, trustProxy })
     await new Promise<void>((resolve) => server.listen(0, resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const post = async (ip: string) =>
@@ -283,6 +287,90 @@ test('원본이 먼저 밀려나도 남은 수정 결과에서 계속 수정할 
     assert.equal((await fetch(`${app.base}/api/ad-drafts/${original}`)).status, 404)
     assert.equal((await revise(revised)).status, 202)
   } finally {
+    app.close()
+  }
+})
+
+test('IP당 하루 한 장: 두 번째 생성은 daily_limit 429 이고 수정은 계속 된다', async () => {
+  const app = await start({ dailyGenerationsPerIp: 1 })
+  try {
+    const first = await app.post(valid)
+    assert.equal(first.status, 202)
+    const { id } = (await first.json()) as { id: string }
+    const second = await app.post(valid)
+    assert.equal(second.status, 429)
+    assert.deepEqual(await second.json(), { error: 'daily_limit' })
+    assert.equal((await poll(app.base, id)).status, 'done')
+    const revised = await fetch(`${app.base}/api/ad-drafts/${id}/revisions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: '제목을 더 크게' }),
+    })
+    assert.equal(revised.status, 202)
+  } finally {
+    app.close()
+  }
+})
+
+test('생성이 실패하면 하루 한 장 횟수를 돌려준다', async () => {
+  let calls = 0
+  const adapter: ImageAdapter = {
+    name: 'flaky',
+    async generate(input) {
+      calls++
+      if (calls === 1) throw new Error('boom')
+      return shared.generate(input)
+    },
+  }
+  const app = await start({ adapter, dailyGenerationsPerIp: 1 })
+  try {
+    const first = (await (await app.post(valid)).json()) as { id: string }
+    assert.equal((await poll(app.base, first.id)).status, 'failed')
+    assert.equal((await app.post(valid)).status, 202)
+  } finally {
+    app.close()
+  }
+})
+
+test('수정 결과가 입력 이미지와 같으면 failed 이고 수정 횟수를 쓰지 않으며 해시만 로그에 남긴다', async () => {
+  const same = Buffer.from('same-image-bytes')
+  let calls = 0
+  const echo: ImageAdapter = {
+    name: 'echo',
+    async generate(request) {
+      calls++
+      if (calls === 1) return { data: same, mime: 'image/png' }
+      if (calls === 2) return { data: request.photo!.data, mime: 'image/png', info: { finishReason: 'STOP', hasText: true } }
+      return { data: Buffer.from('changed-image-bytes'), mime: 'image/png', info: { finishReason: 'STOP', hasText: false } }
+    },
+  }
+  const app = await start({ adapter: echo, hourlyLimitPerIp: 20 })
+  const revise = (id: string) =>
+    fetch(`${app.base}/api/ad-drafts/${id}/revisions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ instruction: '제목을 더 크게' }) })
+  const logs: string[] = []
+  const log = console.log
+  const silence = console.error
+  console.log = (...args: unknown[]) => void logs.push(args.join(' '))
+  console.error = () => undefined
+  try {
+    const { id } = (await (await app.post(valid)).json()) as { id: string }
+    assert.equal((await poll(app.base, id)).status, 'done')
+    const unchanged = await revise(id)
+    assert.equal(unchanged.status, 202)
+    assert.equal((await poll(app.base, ((await unchanged.json()) as { id: string }).id)).status, 'failed')
+    const line = logs.find((entry) => entry.includes('unchanged=true')) ?? ''
+    const hash = createHash('sha256').update(same).digest('hex')
+    assert.ok(line.includes(`in=${hash}`) && line.includes(`out=${hash}`), line)
+    assert.ok(line.includes('finishReason=STOP') && line.includes('text=true'), line)
+    assert.ok(!line.includes('same-image-bytes') && !line.includes(same.toString('base64')), line)
+    const retried = await revise(id)
+    assert.equal(retried.status, 202)
+    const done = await poll(app.base, ((await retried.json()) as { id: string }).id)
+    assert.equal(done.status, 'done')
+    assert.equal(done.revisions, 1)
+  } finally {
+    console.log = log
+    console.error = silence
     app.close()
   }
 })

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage } from 'node:http'
 import { MAX_IMAGE_BYTES, type GeneratedImage, type ImageAdapter, type ReferencePhoto } from './image/adapter.ts'
 import { PRODUCTS, type Product } from './products.ts'
@@ -11,6 +11,8 @@ type Entry = Meta & { createdAt: number; status: 'pending' | 'done' | 'failed'; 
 
 type Chain = { count: number; pending: boolean }
 
+const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+
 type Poster = { texts: PosterTexts; photo: ReferencePhoto }
 
 type Input = { style: Style; product: Product; poster: Poster }
@@ -20,6 +22,7 @@ export type AppOptions = {
   allowedOrigin: string
   hourlyLimitPerIp: number
   dailyLimit: number
+  dailyGenerationsPerIp: number
   maxConcurrent: number
   trustProxy?: boolean
   support?: SupportDeps
@@ -102,6 +105,7 @@ export function createApp(options: AppOptions) {
   const jobs = new Map<string, Entry>()
   const chains = new Map<string, Chain>()
   const hits = new Map<string, number[]>()
+  const generated = new Map<string, number[]>()
   const today: number[] = []
   let running = 0
   function drop(key: string) {
@@ -118,6 +122,11 @@ export function createApp(options: AppOptions) {
   const sweep = setInterval(() => {
     const now = Date.now()
     for (const [key, value] of jobs) if (now - value.createdAt > JOB_TTL) drop(key)
+    for (const [ip, times] of generated) {
+      const live = times.filter((time) => now - time < DAY)
+      if (live.length) generated.set(ip, live)
+      else generated.delete(ip)
+    }
   }, 60_000)
   sweep.unref()
 
@@ -144,15 +153,25 @@ export function createApp(options: AppOptions) {
     return entry.status === 'failed' ? { status: 'failed', error: 'generation_failed' } : { status: 'pending' }
   }
 
-  async function run(id: string, meta: Meta, prompt: string, photo: ReferencePhoto) {
+  async function run(id: string, meta: Meta, prompt: string, photo: ReferencePhoto, onFail?: () => void) {
     try {
       const image = await options.adapter.generate({ prompt, ratio: PRODUCTS[meta.product].ratio, photo })
       if (image.data.length > MAX_IMAGE_BYTES) throw new Error('generated image is too large')
+      if (meta.revision) {
+        const input = sha256(photo.data)
+        const output = sha256(image.data)
+        const unchanged = input === output
+        console.log(
+          `[${options.adapter.name}] 수정 결과 id=${id} in=${input} out=${output} finishReason=${image.info?.finishReason ?? 'n/a'} text=${image.info?.hasText ?? 'n/a'} unchanged=${unchanged}`,
+        )
+        if (unchanged) throw new Error('수정 결과가 입력 이미지와 같습니다')
+      }
       jobs.set(id, { ...meta, status: 'done', image, counted: false, createdAt: Date.now() })
       trim()
     } catch (error) {
       console.error(`[${options.adapter.name}] 생성 실패`, error instanceof Error ? error.message : error)
       jobs.set(id, { ...meta, status: 'failed', counted: false, createdAt: Date.now() })
+      onFail?.()
     } finally {
       running--
       const chain = chains.get(meta.root)
@@ -195,14 +214,23 @@ export function createApp(options: AppOptions) {
         const input = parseInput(await readJson(req))
         if (!input) return send(400, { error: 'invalid_input' })
         const now = Date.now()
+        const ip = clientIp(req, options.trustProxy ?? false)
+        const used = (generated.get(ip) ?? []).filter((time) => now - time < DAY)
+        if (used.length >= options.dailyGenerationsPerIp) return send(429, { error: 'daily_limit' })
         const refused = admit(req, now)
         if (refused) return send(refused, { error: refused === 503 ? 'busy' : 'rate_limited' })
+        generated.set(ip, [...used, now])
+        const refund = () => {
+          const list = generated.get(ip) ?? []
+          const at = list.indexOf(now)
+          if (at >= 0) list.splice(at, 1)
+        }
         const prompt = buildPrompt(input.style, { ratio: PRODUCTS[input.product].ratio, poster: input.poster.texts })
         const id = randomUUID()
         chains.set(id, { count: 0, pending: false })
         const meta = { product: input.product, root: id, revision: false }
         begin(now, meta, id)
-        void run(id, meta, prompt, input.poster.photo)
+        void run(id, meta, prompt, input.poster.photo, refund)
         return send(202, { id })
       }
 
