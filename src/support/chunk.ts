@@ -2,6 +2,11 @@ export type Chunk = { id: number; source: string; heading: string; text: string 
 
 const MAX_CHARS = 1200
 
+function frontmatterTitle(text: string) {
+  const block = /^---\n([\s\S]*?)\n---/.exec(text)?.[1]
+  return block === undefined ? undefined : /^title:\s*(.+?)\s*$/m.exec(block)?.[1]
+}
+
 function stripFrontmatter(text: string) {
   return text.startsWith('---') ? text.replace(/^---[\s\S]*?\n---\s*\n/, '') : text
 }
@@ -22,7 +27,9 @@ function splitLong(text: string) {
 }
 
 export function chunkMarkdown(source: string, markdown: string, firstId = 0): Chunk[] {
-  const body = stripFrontmatter(markdown.replace(/\r\n/g, '\n'))
+  const normalized = markdown.replace(/\r\n/g, '\n')
+  const title = frontmatterTitle(normalized)
+  const body = stripFrontmatter(normalized)
   const sections: { heading: string; lines: string[] }[] = [{ heading: '', lines: [] }]
   for (const line of body.split('\n')) {
     const match = /^#{1,3}\s+(.+)$/.exec(line)
@@ -34,7 +41,8 @@ export function chunkMarkdown(source: string, markdown: string, firstId = 0): Ch
     const text = section.lines.join('\n').trim()
     if (!text) continue
     for (const part of splitLong(text)) {
-      chunks.push({ id: firstId + chunks.length, source, heading: section.heading, text: part })
+      const heading = [title, section.heading].filter(Boolean).join(' / ')
+      chunks.push({ id: firstId + chunks.length, source, heading, text: part })
     }
   }
   return chunks

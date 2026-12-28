@@ -25,8 +25,8 @@ const live: GameFact = { ageMinutes: 20, secondsAfterEnd: -1500 }
 const late: GameFact = { ageMinutes: 20, secondsAfterEnd: 120 }
 
 test('청크는 제목 단위로 나뉘고 frontmatter 는 버린다', () => {
-  const chunks = chunkMarkdown('a.md', '---\ntype: Feature\n---\n\n# 홈\n\n홈 소개\n\n## 솔랭\n\n솔랭 카드\n')
-  assert.deepEqual(chunks.map((chunk) => [chunk.heading, chunk.text]), [['홈', '홈 소개'], ['솔랭', '솔랭 카드']])
+  const chunks = chunkMarkdown('a.md', '---\ntype: Feature\ntitle: 홈 화면\n---\n\n# 홈\n\n홈 소개\n\n## 솔랭\n\n솔랭 카드\n')
+  assert.deepEqual(chunks.map((chunk) => [chunk.heading, chunk.text]), [['홈 화면 / 홈', '홈 소개'], ['홈 화면 / 솔랭', '솔랭 카드']])
   assert.deepEqual(chunks.map((chunk) => chunk.id), [0, 1])
 })
 
