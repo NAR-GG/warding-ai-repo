@@ -74,6 +74,7 @@ docker stats --no-stream
 ## 문의 봇 (RAG + 읽기 전용 DB 조회)
 
 - **답변(RAG):** `docs/` 의 기능 문서(`warding-mobile-repo/wiki/features` 복사본)를 조각내 Gemini 임베딩으로 Qdrant 에 넣고, 질문과 가까운 조각만 모델에 넘긴다. 배포 때마다 `deploy-ai.sh` 가 다시 색인한다. 문서를 고치려면 `pnpm sync-docs <wiki 경로>` 로 `docs/` 를 갱신해 PR 에 넣는다.
+- **위키 자동 동기화:** `sync-docs` 워크플로우가 6시간마다(수동 실행도 가능) `warding-mobile-repo` `main` 의 `wiki/features`·`overview.md` 를 읽어 `docs/` 와 다르면 `sync/support-docs` 브랜치로 PR 을 올리거나 갱신한다. 두 레포가 모두 공개라 비밀 키가 필요 없다. PR 을 머지하면 배포가 돌고 색인이 다시 만들어진다. 사용자에게 보여도 되는 내용인지 보고 머지한다. 이 PR 은 `GITHUB_TOKEN` 으로 만들어져 PR 용 CI 가 자동으로 돌지 않는다(레포 설정에서 Actions 의 PR 생성이 허용돼 있어야 한다). 위키를 고친 즉시 반영하려면 Actions 에서 `sync-docs` 를 수동 실행한다.
 - **진단(DB):** 선수·계정 단위로만 읽는다. 쓰는 테이블은 `players`, `player_riot_account`, `player_solo_rank_game`, `player_solo_rank_push_delivery` 뿐이고 회원·기기 테이블은 읽지 않는다. 읽기 전용 계정에는 이 네 테이블의 `SELECT` 만 준다.
 - **Qdrant:** 같은 EC2 의 컨테이너(`warding-qdrant`, 512MB)이고 포트를 호스트에 열지 않는다. 두 컨테이너는 `warding` 네트워크로만 통신한다. `QDRANT_IMAGE` 는 확인한 버전 태그로 고정해 쓴다.
 - **스트리머 모드 판정은 추정이다.** 최근 30일 기록의 80% 이상이 "게임이 끝난 뒤에 감지"(`detected_at` 이 `game_ended_at` 보다 60초 이상 앞서지 않음)이면 스트리머 모드로 본다. 실제 스트리머 계정으로 확인한 뒤 기준을 조정한다.
