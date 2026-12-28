@@ -20,6 +20,12 @@ function escapeLike(value: string) {
 
 type Row = RowDataPacket
 
+/** BIT(1) 컬럼은 mysql2 가 Buffer 로 준다. `Boolean(Buffer)` 는 0 이어도 true 라서 첫 바이트로 읽는다. */
+export function bit(value: unknown): boolean {
+  if (Buffer.isBuffer(value)) return value[0] === 1
+  return Boolean(value)
+}
+
 export function mysqlDb(pool: Pool): SupportDb {
   return {
     async searchPlayers(name) {
@@ -37,7 +43,7 @@ export function mysqlDb(pool: Pool): SupportDb {
         name: String(player.name),
         accounts: accounts
           .filter((account) => account.player_id === player.id)
-          .map((account) => ({ riotId: String(account.riot_id), platform: String(account.platform), enabled: Boolean(account.enabled) })),
+          .map((account) => ({ riotId: String(account.riot_id), platform: String(account.platform), enabled: bit(account.enabled) })),
       }))
     },
 
@@ -67,7 +73,7 @@ export function mysqlDb(pool: Pool): SupportDb {
       const accounts: AccountFact[] = accountRows.map((row) => ({
         riotId: String(row.riot_id),
         platform: String(row.platform),
-        enabled: Boolean(row.enabled),
+        enabled: bit(row.enabled),
         checkedMinutesAgo: row.checked_minutes_ago === null ? null : Number(row.checked_minutes_ago),
       }))
       const games: GameFact[] = gameRows.map((row) => ({
