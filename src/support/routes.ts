@@ -33,6 +33,13 @@ function multilineText(value: unknown, max: number) {
   return trimmed.length > 0 && trimmed.length <= max && !/[^\P{C}\n\r\t]/u.test(trimmed) ? trimmed : null
 }
 
+function accountOf(value: unknown) {
+  const record = asRecord(value)
+  const id = Number(record.id)
+  const nickname = text(record.nickname, 40)
+  return Number.isSafeInteger(id) && id > 0 && nickname ? { id, nickname } : null
+}
+
 function text(value: unknown, max: number) {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -76,7 +83,7 @@ export function createSupportRoutes(deps: SupportDeps) {
       const session = typeof body.session === 'string' && SESSION_ID.test(body.session) ? body.session : null
       const message = multilineText(body.text, MAX_RELAY)
       if (!session || !message || (body.from !== 'user' && body.from !== 'bot')) return send(400, { error: 'invalid_input' }), true
-      deps.relay.send(session, body.from, message)
+      deps.relay.send(session, body.from, message, accountOf(body.account))
       send(202, { ok: true })
       return true
     }

@@ -353,7 +353,8 @@ test('디스코드: 첫 메시지는 스레드를 만들고 다음부터는 thre
   assert.equal(calls.length, 2)
   assert.equal(calls[0].url.searchParams.get('wait'), 'true')
   assert.equal(calls[0].url.searchParams.get('thread_id'), null)
-  assert.equal(calls[0].body.thread_name, '솔랭 알림이 안와요 · sessio')
+  assert.equal(calls[0].body.thread_name, '솔랭 알림이 안와요 · 비회원')
+  assert.match(String(calls[0].body.content), /^문의자: 비회원 또는 확인되지 않음/)
   assert.equal(calls[0].body.username, '사용자')
   assert.deepEqual(calls[0].body.allowed_mentions, { parse: [] })
   assert.equal(calls[1].url.searchParams.get('thread_id'), 'thread-1')
@@ -498,5 +499,34 @@ test('디스코드: 실패 이유 코드와 메시지를 로그에 남긴다', a
     console.error = original
   }
   assert.match(String(errors[0][1]), /400 code=220003 Webhooks can only create threads/)
+})
+
+test('디스코드: 계정 정보는 스레드 첫 메시지와 제목에만 넣는다', async () => {
+  const { calls, fetchImpl } = fakeDiscord()
+  const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
+  const account = { id: 42, nickname: '짱아깨비#KR2' }
+  relay.send('session-abc123', 'user', '솔랭 알림이 안와요', account)
+  relay.send('session-abc123', 'user', '두번째', account)
+  await flush()
+  assert.equal(calls[0].body.thread_name, '솔랭 알림이 안와요 · 짱아깨비#KR2')
+  assert.match(String(calls[0].body.content), /^문의자: 짱아깨비#KR2 \(회원 #42\)/)
+  assert.match(String(calls[0].body.content), /솔랭 알림이 안와요$/)
+  assert.equal(calls[1].body.content, '두번째')
+})
+
+test('relay 경로: 계정 정보는 검증해서 넘기고 잘못된 값은 버린다', async () => {
+  const sent: unknown[] = []
+  const relay = { send: (_s: string, _f: string, _t: string, account: unknown) => void sent.push(account) }
+  const app = await start({ hourlyLimitPerIp: 60, relay } as never)
+  try {
+    const base = { session: 'session-abc123', from: 'user', text: '안녕' }
+    await app.post('/api/support/relay', { ...base, account: { id: 7, nickname: 'Faker#KR1' } })
+    await app.post('/api/support/relay', { ...base, account: { id: -1, nickname: 'x' } })
+    await app.post('/api/support/relay', { ...base, account: { id: 7, nickname: 'a'.repeat(41) } })
+    await app.post('/api/support/relay', base)
+    assert.deepEqual(sent, [{ id: 7, nickname: 'Faker#KR1' }, null, null, null])
+  } finally {
+    app.close()
+  }
 })
 
