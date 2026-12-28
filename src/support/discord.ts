@@ -2,7 +2,9 @@ type Fetch = typeof fetch
 
 export type Speaker = 'user' | 'bot'
 
-export type Relay = { send(session: string, from: Speaker, text: string): void }
+export type Account = { id: number; nickname: string; email: string | null }
+
+export type Relay = { send(session: string, from: Speaker, text: string, account?: Account | null): void }
 
 type Session = { threadId: string | null; failed: boolean; count: number; touched: number; tail: Promise<void> }
 
@@ -14,8 +16,13 @@ const SUPPRESS_EMBEDS = 4
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function threadName(text: string, session: string) {
-  return `${text.replace(/\s+/g, ' ').trim().slice(0, 60)} · ${session.slice(0, 6)}`
+function header(account: Account | null | undefined) {
+  if (!account) return '문의자: 비회원 또는 확인되지 않음\n\n'
+  return `문의자: ${account.nickname} (회원 #${account.id})\n이메일: ${account.email ?? '소셜 계정에서 받지 못함'}\n(앱이 알려 준 정보라 검증되지 않았어요)\n\n`
+}
+
+function threadName(text: string, account: Account | null | undefined) {
+  return `${text.replace(/\s+/g, ' ').trim().slice(0, 50)} · ${account ? account.nickname : '비회원'}`.slice(0, 100)
 }
 
 export function discordRelay(webhookUrl: string, fetchImpl: Fetch = fetch, sleep: (ms: number) => Promise<unknown> = wait): Relay {
@@ -51,7 +58,7 @@ export function discordRelay(webhookUrl: string, fetchImpl: Fetch = fetch, sleep
   }
 
   return {
-    send(sessionId, from, text) {
+    send(sessionId, from, text, account) {
       const now = Date.now()
       prune(now)
       let session = sessions.get(sessionId)
@@ -69,7 +76,10 @@ export function discordRelay(webhookUrl: string, fetchImpl: Fetch = fetch, sleep
         const payload = { content: text.slice(0, 1900), username: NAMES[from], allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS }
         try {
           if (current.threadId === null) {
-            const created = await post({ ...payload, thread_name: threadName(text, sessionId) }, null)
+            const created = await post(
+              { ...payload, content: `${header(account)}${text}`.slice(0, 1900), thread_name: threadName(text, account) },
+              null,
+            )
             if (!created.channel_id) throw new Error('스레드 id 를 받지 못했습니다')
             current.threadId = created.channel_id
           } else {
