@@ -10,7 +10,8 @@ import { mockAdapter } from '../image/mock.ts'
 import { NOT_FOUND, answerQuestion } from './answer.ts'
 import { chunkMarkdown } from './chunk.ts'
 import type { SupportDb } from './db.ts'
-import { diagnose, type GameFact, type SoloRankFacts } from './diagnose.ts'
+import { diagnose, diagnoseDay, type DayFacts, type GameFact, type SoloRankFacts } from './diagnose.ts'
+import { validDate } from './routes.ts'
 import { mockEmbedder } from './embed.ts'
 import { discordRelay } from './discord.ts'
 import { accountReply, playerSummary, playersReply, questionReply } from './replies.ts'
@@ -24,6 +25,12 @@ function facts(partial: Partial<SoloRankFacts> = {}): SoloRankFacts {
   return { playerName: 'Faker', accounts: [account], games: [], startSent: 0, endSent: 0, ...partial }
 }
 
+function dayFacts(partial: Partial<DayFacts> = {}): DayFacts {
+  return { playerName: 'Faker', platform: null, accounts: [account], games: [], deliveries: [], ...partial }
+}
+
+const liveDay = { gameId: '1', delayMinutes: -25 }
+const lateDay = { gameId: '2', delayMinutes: 5000 }
 const live: GameFact = { ageMinutes: 20, secondsAfterEnd: -1500 }
 const late: GameFact = { ageMinutes: 20, secondsAfterEnd: 120 }
 
@@ -234,6 +241,10 @@ const fakeDb: SupportDb = {
   },
   async soloRankFacts(playerId) {
     return playerId === 7 ? facts({ games: [late, late] }) : null
+  },
+  async soloRankDayFacts(playerId, date, platform) {
+    if (playerId !== 7) return null
+    return dayFacts({ platform })
   },
   async checkAccount(playerId, riotId) {
     if (riotId.toLowerCase() === 'hide on bush#kr1') return { status: playerId === 7 ? 'exists_same' : 'exists_other', playerName: 'Faker' }
@@ -532,3 +543,86 @@ test('relay 경로: 계정 정보는 검증해서 넘기고 잘못된 값은 버
   }
 })
 
+
+test('날짜 진단: 시작 알림이 SENT 면 서버는 제대로 기록·발송한 것이다(설정 쪽 점검)', () => {
+  const result = diagnoseDay(dayFacts({ games: [liveDay], deliveries: [{ eventType: 'START', status: 'SENT', total: 9 }, { eventType: 'END', status: 'SENT', total: 9 }] }))
+  assert.equal(result.verdict, 'recorded')
+  assert.match(result.message, /시작" 알림도 보냈어요/)
+})
+
+test('날짜 진단: 종료 알림만 있으면 스트리머 모드다', () => {
+  const result = diagnoseDay(dayFacts({ games: [liveDay], deliveries: [{ eventType: 'END', status: 'SENT', total: 9 }] }))
+  assert.equal(result.verdict, 'streamer_likely')
+  assert.equal(result.escalate, false)
+})
+
+test('날짜 진단: 시작 알림이 방해 금지에 걸렸거나 실패했으면 스트리머 모드로 보지 않는다', () => {
+  const quiet = diagnoseDay(dayFacts({ games: [liveDay], deliveries: [{ eventType: 'START', status: 'SKIPPED_QUIET', total: 3 }, { eventType: 'END', status: 'SENT', total: 3 }] }))
+  assert.equal(quiet.verdict, 'quiet_hours')
+  const failed = diagnoseDay(dayFacts({ games: [liveDay], deliveries: [{ eventType: 'START', status: 'FAILED', total: 1 }, { eventType: 'END', status: 'SENT', total: 3 }] }))
+  assert.equal(failed.verdict, 'push_failed')
+  assert.equal(failed.escalate, true)
+})
+
+test('날짜 진단: 게임이 끝나고 한참 뒤에 기록됐고 발송 기록이 없으면 서버의 감지 지연이다(스트리머 모드가 아니다)', () => {
+  const result = diagnoseDay(dayFacts({ games: [lateDay, { gameId: '3', delayMinutes: 9000 }] }))
+  assert.equal(result.verdict, 'late_detected')
+  assert.equal(result.escalate, true)
+})
+
+test('날짜 진단: 실시간으로 기록됐는데 발송 기록이 없으면 확인이 필요하다', () => {
+  const result = diagnoseDay(dayFacts({ games: [liveDay] }))
+  assert.equal(result.verdict, 'no_delivery')
+  assert.equal(result.escalate, true)
+})
+
+test('날짜 진단: 그날 기록이 없으면 no_record, 활성 계정이 없으면 no_account', () => {
+  assert.equal(diagnoseDay(dayFacts()).verdict, 'no_record')
+  assert.equal(diagnoseDay(dayFacts({ accounts: [{ ...account, enabled: false }] })).verdict, 'no_account')
+})
+
+test('날짜 진단: 고객 답변에 본명·계정 ID·내부 ID 가 들어가지 않는다', () => {
+  const cases = [
+    dayFacts({ games: [liveDay], deliveries: [{ eventType: 'START', status: 'SENT', total: 1 }] }),
+    dayFacts({ games: [liveDay], deliveries: [{ eventType: 'END', status: 'SENT', total: 1 }] }),
+    dayFacts({ games: [lateDay] }),
+    dayFacts(),
+  ]
+  for (const facts of cases) {
+    const { message } = diagnoseDay(facts)
+    assert.ok(!message.includes('Hide on bush') && !message.includes('#KR1') && !message.includes('game_id'), message)
+  }
+})
+
+test('validDate: 형식·실제 날짜·범위를 본다', () => {
+  const now = Date.UTC(2026, 11, 29, 3)
+  assert.equal(validDate('2026-12-28', now), '2026-12-28')
+  assert.equal(validDate('2026-12-29', now), '2026-12-29')
+  assert.equal(validDate('2026-12-31', now), null)
+  assert.equal(validDate('2026-02-30', now), null)
+  assert.equal(validDate('2026-12-8', now), null)
+  assert.equal(validDate('2026-10-01', now), null)
+  assert.equal(validDate(20261228, now), null)
+})
+
+test('/diagnose 날짜 방식: 날짜·계정 서버로 진단하고 잘못된 입력은 400 이다', async () => {
+  const app = await start({ db: fakeDb, hourlyLimitPerIp: 100 })
+  const today = new Date().toISOString().slice(0, 10)
+  try {
+    const call = (body: object) => app.post('/api/support/diagnose', { playerId: 7, ...body })
+    // 고정 날짜는 범위(60일)를 벗어날 수 있어, 서버가 날짜를 받는 경로는 가짜 DB 가 오늘 날짜에 답하도록 확인한다.
+    const none = await (await call({ date: today })).json()
+    assert.equal(none.verdict, 'no_record')
+    assert.deepEqual(none.messages, [none.message])
+    assert.equal((await call({ date: today, platform: 'KR' })).status, 200)
+    assert.equal((await call({ date: 'yesterday' })).status, 400)
+    assert.equal((await call({ date: '2099-01-01' })).status, 400)
+    assert.equal((await call({ date: today, platform: 'kr; DROP' })).status, 400)
+    assert.equal((await app.post('/api/support/diagnose', { playerId: 999, date: today })).status, 404)
+    // 기존 방식도 그대로 동작한다
+    assert.equal((await call({ playedWithin: 'today' })).status, 200)
+    assert.equal((await call({})).status, 400)
+  } finally {
+    app.close()
+  }
+})

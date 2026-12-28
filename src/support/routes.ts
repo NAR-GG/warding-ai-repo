@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import { answerQuestion, type AnswerDeps } from './answer.ts'
 import type { SupportDb } from './db.ts'
-import { PLAYED_WITHIN, diagnose, type PlayedWithin } from './diagnose.ts'
+import { PLAYED_WITHIN, diagnose, diagnoseDay, type PlayedWithin } from './diagnose.ts'
 import type { Relay } from './discord.ts'
 import { accountReply, playerSummary, playersReply, questionReply } from './replies.ts'
 
@@ -23,6 +23,21 @@ const MAX_RELAY = 1000
 const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
 const RIOT_ID = /^[^#\p{C}<>"\\]{3,16}#[A-Za-z0-9]{2,5}$/u
+const PLATFORM = /^[A-Z0-9]{2,6}$/
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const MAX_DATE_AGE_DAYS = 60
+
+/** `YYYY-MM-DD` 이고 실제 있는 날짜이며 너무 오래되지 않았고 미래가 아니면 그대로, 아니면 null. 시간대 차이를 감안해 하루는 넉넉히 둔다. */
+export function validDate(value: unknown, now = Date.now()): string | null {
+  if (typeof value !== 'string') return null
+  const match = DATE_RE.exec(value)
+  if (!match) return null
+  const [, year, month, day] = match.map(Number)
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) return null
+  const ageDays = (now - parsed.getTime()) / 86_400_000
+  return ageDays >= -1 && ageDays <= MAX_DATE_AGE_DAYS ? value : null
+}
 
 function asRecord(body: unknown): Record<string, unknown> {
   return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {}
@@ -124,8 +139,22 @@ export function createSupportRoutes(deps: SupportDeps) {
 
       if (path === '/api/support/diagnose') {
         const playerId = Number(body.playerId)
+        if (!Number.isSafeInteger(playerId) || playerId <= 0) return send(400, { error: 'invalid_input' }), true
+
+        // 날짜(와 계정의 서버)를 정해서 보는 방식. 발송 기록(시작·종료)으로 판정한다.
+        if (body.date !== undefined) {
+          const date = validDate(body.date)
+          const platform = body.platform === undefined || body.platform === null ? null : typeof body.platform === 'string' && PLATFORM.test(body.platform) ? body.platform : undefined
+          if (!date || platform === undefined) return send(400, { error: 'invalid_input' }), true
+          const dayFacts = await db.soloRankDayFacts(playerId, date, platform)
+          if (!dayFacts) return send(404, { error: 'not_found' }), true
+          const result = diagnoseDay(dayFacts)
+          send(200, { ...result, messages: [result.message] })
+          return true
+        }
+
         const within = body.playedWithin
-        if (!Number.isSafeInteger(playerId) || playerId <= 0 || typeof within !== 'string' || !Object.hasOwn(PLAYED_WITHIN, within)) {
+        if (typeof within !== 'string' || !Object.hasOwn(PLAYED_WITHIN, within)) {
           return send(400, { error: 'invalid_input' }), true
         }
         const facts = await db.soloRankFacts(playerId)
