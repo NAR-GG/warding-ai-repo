@@ -3,6 +3,7 @@ import { answerQuestion, type AnswerDeps } from './answer.ts'
 import type { SupportDb } from './db.ts'
 import { PLAYED_WITHIN, diagnose, type PlayedWithin } from './diagnose.ts'
 import type { Relay } from './discord.ts'
+import { accountReply, playerSummary, playersReply, questionReply } from './replies.ts'
 
 export type SupportDeps = {
   db?: SupportDb
@@ -84,7 +85,8 @@ export function createSupportRoutes(deps: SupportDeps) {
       if (!question) return send(400, { error: 'invalid_input' }), true
       if (!deps.answer) return send(503, { error: 'unavailable' }), true
       try {
-        send(200, await answerQuestion(question, deps.answer))
+        const answer = await answerQuestion(question, deps.answer)
+        send(200, { ...answer, ...questionReply(answer) })
       } catch (error) {
         console.error('[support] 답변 실패', error instanceof Error ? error.message : error)
         send(502, { error: 'answer_failed' })
@@ -99,7 +101,8 @@ export function createSupportRoutes(deps: SupportDeps) {
       if (path === '/api/support/players') {
         const name = text(body.name, MAX_NAME)
         if (!name) return send(400, { error: 'invalid_input' }), true
-        send(200, { players: await db.searchPlayers(name) })
+        const players = await db.searchPlayers(name)
+        send(200, { players: players.map((player) => ({ ...player, summary: playerSummary(player) })), ...playersReply(players) })
         return true
       }
 
@@ -111,7 +114,8 @@ export function createSupportRoutes(deps: SupportDeps) {
         }
         const facts = await db.soloRankFacts(playerId)
         if (!facts) return send(404, { error: 'not_found' }), true
-        send(200, diagnose(facts, within as PlayedWithin))
+        const diagnosis = diagnose(facts, within as PlayedWithin)
+        send(200, { ...diagnosis, messages: [diagnosis.message] })
         return true
       }
 
@@ -121,7 +125,8 @@ export function createSupportRoutes(deps: SupportDeps) {
         if (!Number.isSafeInteger(playerId) || playerId <= 0 || !riotId || !RIOT_ID.test(riotId)) {
           return send(400, { error: 'invalid_input' }), true
         }
-        send(200, await db.checkAccount(playerId, riotId))
+        const check = await db.checkAccount(playerId, riotId)
+        send(200, { ...check, ...accountReply(check) })
         return true
       }
     } catch (error) {

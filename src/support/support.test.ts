@@ -13,6 +13,7 @@ import type { SupportDb } from './db.ts'
 import { diagnose, type GameFact, type SoloRankFacts } from './diagnose.ts'
 import { mockEmbedder } from './embed.ts'
 import { discordRelay } from './discord.ts'
+import { accountReply, playerSummary, playersReply, questionReply } from './replies.ts'
 import { dirDocs, githubDocs } from './docs-source.ts'
 import { refreshDocs } from './index-docs.ts'
 import { memoryStore, qdrantStore } from './vectorstore.ts'
@@ -318,7 +319,13 @@ test('질문 경로는 길이를 제한하고 답을 돌려준다', async () => 
   })
   try {
     const ok = await (await app.post('/api/support/ask', { question: '솔랭 알림' })).json()
-    assert.deepEqual(ok, { found: true, answer: '설정에서 켜세요', sources: ['솔랭 알림'] })
+    assert.deepEqual(ok, {
+      found: true,
+      answer: '설정에서 켜세요',
+      sources: ['솔랭 알림'],
+      messages: ['설정에서 켜세요', '추가로 원하시는 기능이 있다면 아래 양식에 남겨 주세요.'],
+      escalate: true,
+    })
     assert.equal((await app.post('/api/support/ask', { question: 'a'.repeat(301) })).status, 400)
     assert.equal((await app.post('/api/support/ask', {})).status, 400)
   } finally {
@@ -407,5 +414,60 @@ test('디스코드: 세션이 가득 차면 가장 오래된 세션을 내보내
   for (let i = 0; i < 501; i++) relay.send(`session-${String(i).padStart(4, '0')}`, 'user', '안녕')
   await new Promise((resolve) => setTimeout(resolve, 200))
   assert.equal(calls.length, 501)
+})
+
+test('응답 문구: 선수 검색', () => {
+  assert.deepEqual(playersReply([{ id: 1, name: 'Faker', accounts: [] }]), { messages: [], escalate: false })
+  const none = playersReply([])
+  assert.equal(none.escalate, true)
+  assert.match(none.messages[0], /찾지 못했어요/)
+})
+
+test('응답 문구: 등록된 계정 요약은 활성 계정만 보여 준다', () => {
+  const player = {
+    id: 1,
+    name: 'Faker',
+    accounts: [
+      { riotId: 'Hide on bush#KR1', platform: 'KR', enabled: true },
+      { riotId: 'Old#KR2', platform: 'KR', enabled: false },
+    ],
+  }
+  assert.equal(playerSummary(player), 'Faker 선수에게 등록된 계정이에요: Hide on bush#KR1 (KR)')
+  assert.equal(playerSummary({ ...player, accounts: [] }), 'Faker 선수에게 등록된 계정이 아직 없어요.')
+})
+
+test('응답 문구: 계정 확인 결과마다 양식 안내 여부가 다르다', () => {
+  assert.deepEqual(accountReply({ status: 'exists_same', playerName: 'Faker' }), {
+    messages: ['이미 Faker 선수에게 등록되어 있는 계정이에요.'],
+    escalate: false,
+  })
+  assert.equal(accountReply({ status: 'exists_other', playerName: 'Chovy' }).escalate, true)
+  assert.match(accountReply({ status: 'exists_other', playerName: 'Chovy' }).messages[0], /Chovy/)
+  assert.equal(accountReply({ status: 'missing' }).escalate, true)
+})
+
+test('응답 문구: 답을 못 찾으면 양식으로 안내한다', () => {
+  const missing = questionReply({ found: false })
+  assert.equal(missing.escalate, true)
+  assert.equal(missing.messages.length, 1)
+  assert.equal(questionReply({ found: true, answer: '답', sources: [] }).messages[0], '답')
+})
+
+test('경로 응답에 messages 와 escalate 가 들어 있다', async () => {
+  const app = await start({ db: fakeDb, hourlyLimitPerIp: 100 })
+  try {
+    const players = await (await app.post('/api/support/players', { name: 'Faker' })).json()
+    assert.equal(typeof players.players[0].summary, 'string')
+    assert.deepEqual(players.messages, [])
+    const none = await (await app.post('/api/support/players', { name: 'Nobody' })).json()
+    assert.equal(none.escalate, true)
+    const diagnosis = await (await app.post('/api/support/diagnose', { playerId: 7, playedWithin: 'today' })).json()
+    assert.deepEqual(diagnosis.messages, [diagnosis.message])
+    const account = await (await app.post('/api/support/account-check', { playerId: 7, riotId: 'Nobody#KR9' })).json()
+    assert.equal(account.escalate, true)
+    assert.equal(account.messages.length, 1)
+  } finally {
+    app.close()
+  }
 })
 
