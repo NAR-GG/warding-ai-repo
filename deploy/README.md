@@ -47,7 +47,7 @@ docker stats --no-stream
    SUPPORT_MIN_SCORE=0.5
    SUPPORT_DB_HOST=<읽기 전용 DB 호스트>
    SUPPORT_DB_PORT=3306
-   SUPPORT_DB_USER=<읽기 전용 계정>
+   SUPPORT_DB_USER=support_ro
    SUPPORT_DB_PASSWORD=<서버에서 입력>
    SUPPORT_DB_NAME=<DB 이름>
    ```
