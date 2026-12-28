@@ -9,7 +9,7 @@ PORT=4000
 MEMORY="${MEMORY:-512m}"
 NETWORK=warding
 QDRANT=warding-qdrant
-QDRANT_IMAGE="${QDRANT_IMAGE:-qdrant/qdrant:latest}"
+QDRANT_IMAGE="${QDRANT_IMAGE:-qdrant/qdrant:v1.21.0}"
 QDRANT_MEMORY="${QDRANT_MEMORY:-512m}"
 
 registry="${IMAGE%%/*}"
