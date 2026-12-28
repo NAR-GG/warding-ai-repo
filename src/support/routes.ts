@@ -2,19 +2,24 @@ import type { IncomingMessage } from 'node:http'
 import { answerQuestion, type AnswerDeps } from './answer.ts'
 import type { SupportDb } from './db.ts'
 import { PLAYED_WITHIN, diagnose, type PlayedWithin } from './diagnose.ts'
+import type { Relay } from './discord.ts'
 
 export type SupportDeps = {
   db?: SupportDb
   answer?: AnswerDeps
+  relay?: Relay
   hourlyLimitPerIp: number
+  relayHourlyLimitPerIp?: number
 }
 
 type Send = (status: number, body?: unknown) => void
 
-const ROUTES = new Set(['/api/support/ask', '/api/support/players', '/api/support/diagnose', '/api/support/account-check'])
+const ROUTES = new Set(['/api/support/ask', '/api/support/players', '/api/support/diagnose', '/api/support/account-check', '/api/support/relay'])
 const HOUR = 3_600_000
 const MAX_QUESTION = 300
 const MAX_NAME = 30
+const MAX_RELAY = 1000
+const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/
 const RIOT_ID = /^[^#\p{C}<>"\\]{3,16}#[A-Za-z0-9]{2,5}$/u
 
 function asRecord(body: unknown): Record<string, unknown> {
@@ -28,22 +33,25 @@ function text(value: unknown, max: number) {
 }
 
 export function createSupportRoutes(deps: SupportDeps) {
-  const hits = new Map<string, number[]>()
-
-  function allow(ip: string, now: number) {
-    const recent = (hits.get(ip) ?? []).filter((time) => now - time < HOUR)
-    if (recent.length >= deps.hourlyLimitPerIp) {
-      hits.set(ip, recent)
-      return false
+  function limiter(limit: number) {
+    const hits = new Map<string, number[]>()
+    setInterval(() => {
+      const now = Date.now()
+      for (const [ip, times] of hits) if (times.every((time) => now - time >= HOUR)) hits.delete(ip)
+    }, 10 * 60_000).unref()
+    return (ip: string, now: number) => {
+      const recent = (hits.get(ip) ?? []).filter((time) => now - time < HOUR)
+      if (recent.length >= limit) {
+        hits.set(ip, recent)
+        return false
+      }
+      hits.set(ip, [...recent, now])
+      return true
     }
-    hits.set(ip, [...recent, now])
-    return true
   }
 
-  setInterval(() => {
-    const now = Date.now()
-    for (const [ip, times] of hits) if (times.every((time) => now - time >= HOUR)) hits.delete(ip)
-  }, 10 * 60_000).unref()
+  const allow = limiter(deps.hourlyLimitPerIp)
+  const allowRelay = limiter(deps.relayHourlyLimitPerIp ?? 300)
 
   return async function handle(
     req: IncomingMessage,
@@ -54,6 +62,18 @@ export function createSupportRoutes(deps: SupportDeps) {
   ): Promise<boolean> {
     if (req.method !== 'POST' || !ROUTES.has(path)) return false
     const body = asRecord(await readBody())
+
+    if (path === '/api/support/relay') {
+      if (!deps.relay) return send(503, { error: 'unavailable' }), true
+      if (!allowRelay(ip, Date.now())) return send(429, { error: 'rate_limited' }), true
+      const session = typeof body.session === 'string' && SESSION_ID.test(body.session) ? body.session : null
+      const message = text(body.text, MAX_RELAY)
+      if (!session || !message || (body.from !== 'user' && body.from !== 'bot')) return send(400, { error: 'invalid_input' }), true
+      deps.relay.send(session, body.from, message)
+      send(202, { ok: true })
+      return true
+    }
+
     if (!allow(ip, Date.now())) {
       send(429, { error: 'rate_limited' })
       return true

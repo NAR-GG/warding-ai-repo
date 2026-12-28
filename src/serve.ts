@@ -3,6 +3,7 @@ import { geminiAdapter } from './image/gemini.ts'
 import { mockAdapter } from './image/mock.ts'
 import { geminiGenerate } from './support/answer.ts'
 import { mysqlDb, mysqlPoolFromEnv } from './support/db.ts'
+import { discordRelay } from './support/discord.ts'
 import { docsSourceFromEnv } from './support/docs-source.ts'
 import { geminiEmbedder } from './support/embed.ts'
 import { startDocsRefresh } from './support/index-docs.ts'
@@ -24,6 +25,7 @@ const store = canAnswer ? qdrantStore(qdrantUrl!) : undefined
 const support = {
   hourlyLimitPerIp: Number(process.env.SUPPORT_HOURLY_LIMIT_PER_IP || 60),
   db: pool ? mysqlDb(pool) : undefined,
+  relay: process.env.SUPPORT_DISCORD_WEBHOOK_URL ? discordRelay(process.env.SUPPORT_DISCORD_WEBHOOK_URL) : undefined,
   answer: canAnswer
     ? {
         embedder: embedder!,
@@ -42,6 +44,6 @@ createApp({
   maxConcurrent: Number(process.env.MAX_CONCURRENT || 3),
   trustProxy: process.env.TRUST_PROXY === '1',
   support,
-}).listen(port, () => console.log(`광고 시안 서버 :${port} (${adapter.name}) 문의 봇 db=${Boolean(support.db)} 답변=${Boolean(support.answer)}`))
+}).listen(port, () => console.log(`광고 시안 서버 :${port} (${adapter.name}) 문의 봇 db=${Boolean(support.db)} 답변=${Boolean(support.answer)} 디스코드=${Boolean(support.relay)}`))
 
 if (embedder && store) startDocsRefresh(docsSourceFromEnv(), embedder, store, Number(process.env.SUPPORT_DOCS_REFRESH_MS || 30 * 60_000))

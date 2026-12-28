@@ -12,6 +12,7 @@ import { chunkMarkdown } from './chunk.ts'
 import type { SupportDb } from './db.ts'
 import { diagnose, type GameFact, type SoloRankFacts } from './diagnose.ts'
 import { mockEmbedder } from './embed.ts'
+import { discordRelay } from './discord.ts'
 import { dirDocs, githubDocs } from './docs-source.ts'
 import { refreshDocs } from './index-docs.ts'
 import { memoryStore, qdrantStore } from './vectorstore.ts'
@@ -322,4 +323,79 @@ test('질문 경로는 길이를 제한하고 답을 돌려준다', async () => 
   } finally {
     app.close()
   }
+})
+
+function fakeDiscord(handler?: (call: number) => Response) {
+  const calls: { url: URL; body: Record<string, unknown> }[] = []
+  const fetchImpl = (async (input: URL, init: RequestInit) => {
+    calls.push({ url: new URL(String(input)), body: JSON.parse(String(init.body)) })
+    return handler ? handler(calls.length) : Response.json({ id: 'm', channel_id: 'thread-1' })
+  }) as unknown as typeof fetch
+  return { calls, fetchImpl }
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+test('디스코드: 첫 메시지는 스레드를 만들고 다음부터는 thread_id 로 이어 쓴다', async () => {
+  const { calls, fetchImpl } = fakeDiscord()
+  const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
+  relay.send('session-abc123', 'user', '솔랭 알림이 안와요')
+  relay.send('session-abc123', 'bot', '선수 이름을 입력해 주세요')
+  await flush()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].url.searchParams.get('wait'), 'true')
+  assert.equal(calls[0].url.searchParams.get('thread_id'), null)
+  assert.equal(calls[0].body.thread_name, '솔랭 알림이 안와요 · sessio')
+  assert.equal(calls[0].body.username, '사용자')
+  assert.deepEqual(calls[0].body.allowed_mentions, { parse: [] })
+  assert.equal(calls[1].url.searchParams.get('thread_id'), 'thread-1')
+  assert.equal(calls[1].body.thread_name, undefined)
+  assert.equal(calls[1].body.username, '문의봇')
+})
+
+test('디스코드: 스레드 생성이 실패하면 그 세션은 더 보내지 않는다', async () => {
+  const { calls, fetchImpl } = fakeDiscord(() => new Response('no', { status: 500 }))
+  const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
+  relay.send('session-abc123', 'user', '첫 메시지')
+  await flush()
+  relay.send('session-abc123', 'user', '두번째')
+  await flush()
+  assert.equal(calls.length, 1)
+})
+
+test('디스코드: 429 면 retry_after 만큼 기다렸다가 한 번 다시 보낸다', async () => {
+  const waits: number[] = []
+  const { calls, fetchImpl } = fakeDiscord((call) =>
+    call === 1 ? Response.json({ retry_after: 0.5 }, { status: 429 }) : Response.json({ channel_id: 'thread-9' }),
+  )
+  const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl, async (ms) => void waits.push(ms))
+  relay.send('session-abc123', 'user', '안녕')
+  await flush()
+  assert.equal(calls.length, 2)
+  assert.deepEqual(waits, [500])
+})
+
+test('디스코드: 긴 글은 잘라 보내고 세션당 메시지 수를 제한한다', async () => {
+  const { calls, fetchImpl } = fakeDiscord()
+  const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
+  for (let i = 0; i < 100; i++) relay.send('session-abc123', 'user', 'x'.repeat(5000))
+  await flush()
+  assert.equal(calls.length, 80)
+  assert.equal(String(calls[0].body.content).length, 1900)
+})
+
+test('relay 경로: 설정이 없으면 503, 잘못된 입력은 400, 정상은 202', async () => {
+  const sent: string[] = []
+  const relay = { send: (session: string, from: string, text: string) => void sent.push(`${session}|${from}|${text}`) }
+  for (const [deps, payload, status] of [
+    [{ hourlyLimitPerIp: 60 }, { session: 'session-abc123', from: 'user', text: 'hi' }, 503],
+    [{ hourlyLimitPerIp: 60, relay }, { session: 'bad', from: 'user', text: 'hi' }, 400],
+    [{ hourlyLimitPerIp: 60, relay }, { session: 'session-abc123', from: 'admin', text: 'hi' }, 400],
+    [{ hourlyLimitPerIp: 60, relay }, { session: 'session-abc123', from: 'user', text: 'hi' }, 202],
+  ] as const) {
+    const app = await start(deps as never)
+    assert.equal((await app.post('/api/support/relay', payload)).status, status)
+    app.close()
+  }
+  assert.deepEqual(sent, ['session-abc123|user|hi'])
 })
