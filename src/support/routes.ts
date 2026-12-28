@@ -21,6 +21,7 @@ const MAX_QUESTION = 300
 const MAX_NAME = 30
 const MAX_RELAY = 1000
 const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/
+const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
 const RIOT_ID = /^[^#\p{C}<>"\\]{3,16}#[A-Za-z0-9]{2,5}$/u
 
 function asRecord(body: unknown): Record<string, unknown> {
@@ -37,7 +38,9 @@ function accountOf(value: unknown) {
   const record = asRecord(value)
   const id = Number(record.id)
   const nickname = text(record.nickname, 40)
-  return Number.isSafeInteger(id) && id > 0 && nickname ? { id, nickname } : null
+  const mail = text(record.email, 100)
+  const email = mail && EMAIL.test(mail) ? mail : null
+  return Number.isSafeInteger(id) && id > 0 && nickname ? { id, nickname, email } : null
 }
 
 function text(value: unknown, max: number) {

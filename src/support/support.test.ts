@@ -504,12 +504,13 @@ test('디스코드: 실패 이유 코드와 메시지를 로그에 남긴다', a
 test('디스코드: 계정 정보는 스레드 첫 메시지와 제목에만 넣는다', async () => {
   const { calls, fetchImpl } = fakeDiscord()
   const relay = discordRelay('https://discord.example/api/webhooks/1/secret', fetchImpl)
-  const account = { id: 42, nickname: '짱아깨비#KR2' }
+  const account = { id: 42, nickname: '짱아깨비#KR2', email: 'jjang@example.com' }
   relay.send('session-abc123', 'user', '솔랭 알림이 안와요', account)
   relay.send('session-abc123', 'user', '두번째', account)
   await flush()
   assert.equal(calls[0].body.thread_name, '솔랭 알림이 안와요 · 짱아깨비#KR2')
-  assert.match(String(calls[0].body.content), /^문의자: 짱아깨비#KR2 \(회원 #42\)/)
+  assert.match(String(calls[0].body.content), /^문의자: 짱아깨비#KR2 \(회원 #42\)\n이메일: jjang@example.com/)
+  assert.doesNotMatch(String(calls[0].body.thread_name), /@/)
   assert.match(String(calls[0].body.content), /솔랭 알림이 안와요$/)
   assert.equal(calls[1].body.content, '두번째')
 })
@@ -520,11 +521,12 @@ test('relay 경로: 계정 정보는 검증해서 넘기고 잘못된 값은 버
   const app = await start({ hourlyLimitPerIp: 60, relay } as never)
   try {
     const base = { session: 'session-abc123', from: 'user', text: '안녕' }
-    await app.post('/api/support/relay', { ...base, account: { id: 7, nickname: 'Faker#KR1' } })
+    await app.post('/api/support/relay', { ...base, account: { id: 7, nickname: 'Faker#KR1', email: 'faker@example.com' } })
+    await app.post('/api/support/relay', { ...base, account: { id: 8, nickname: 'Chovy#KR1', email: '이메일아님' } })
     await app.post('/api/support/relay', { ...base, account: { id: -1, nickname: 'x' } })
     await app.post('/api/support/relay', { ...base, account: { id: 7, nickname: 'a'.repeat(41) } })
     await app.post('/api/support/relay', base)
-    assert.deepEqual(sent, [{ id: 7, nickname: 'Faker#KR1' }, null, null, null])
+    assert.deepEqual(sent, [{ id: 7, nickname: 'Faker#KR1', email: 'faker@example.com' }, { id: 8, nickname: 'Chovy#KR1', email: null }, null, null, null])
   } finally {
     app.close()
   }
