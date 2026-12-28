@@ -7,8 +7,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"src/**/*.test.ts\"",
     "serve": "node --env-file-if-exists=.env src/serve.ts",
-    "index-docs": "node --env-file-if-exists=.env src/support/cli.ts",
-    "sync-docs": "node src/support/sync-docs.ts"
+    "index-docs": "node --env-file-if-exists=.env src/support/cli.ts"
   },
   "dependencies": {
     "@google/genai": "^3.11.1",

@@ -3,7 +3,9 @@ import { geminiAdapter } from './image/gemini.ts'
 import { mockAdapter } from './image/mock.ts'
 import { geminiGenerate } from './support/answer.ts'
 import { mysqlDb, mysqlPoolFromEnv } from './support/db.ts'
+import { docsSourceFromEnv } from './support/docs-source.ts'
 import { geminiEmbedder } from './support/embed.ts'
+import { startDocsRefresh } from './support/index-docs.ts'
 import { qdrantStore } from './support/vectorstore.ts'
 
 if (process.env.NODE_ENV === 'production' && !process.env.GEMINI_API_KEY) {
@@ -17,13 +19,15 @@ const port = Number(process.env.PORT || 4000)
 const pool = mysqlPoolFromEnv()
 const qdrantUrl = process.env.QDRANT_URL
 const canAnswer = Boolean(qdrantUrl && process.env.GEMINI_API_KEY && process.env.GEMINI_TEXT_MODEL && process.env.GEMINI_EMBEDDING_MODEL)
+const embedder = canAnswer ? geminiEmbedder() : undefined
+const store = canAnswer ? qdrantStore(qdrantUrl!) : undefined
 const support = {
   hourlyLimitPerIp: Number(process.env.SUPPORT_HOURLY_LIMIT_PER_IP || 60),
   db: pool ? mysqlDb(pool) : undefined,
   answer: canAnswer
     ? {
-        embedder: geminiEmbedder(),
-        store: qdrantStore(qdrantUrl!),
+        embedder: embedder!,
+        store: store!,
         generate: geminiGenerate(),
         minScore: Number(process.env.SUPPORT_MIN_SCORE || 0.5),
       }
@@ -39,3 +43,5 @@ createApp({
   trustProxy: process.env.TRUST_PROXY === '1',
   support,
 }).listen(port, () => console.log(`광고 시안 서버 :${port} (${adapter.name}) 문의 봇 db=${Boolean(support.db)} 답변=${Boolean(support.answer)}`))
+
+if (embedder && store) startDocsRefresh(docsSourceFromEnv(), embedder, store, Number(process.env.SUPPORT_DOCS_REFRESH_MS || 30 * 60_000))

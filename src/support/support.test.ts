@@ -12,7 +12,8 @@ import { chunkMarkdown } from './chunk.ts'
 import type { SupportDb } from './db.ts'
 import { diagnose, type GameFact, type SoloRankFacts } from './diagnose.ts'
 import { mockEmbedder } from './embed.ts'
-import { collectChunks, indexDocs } from './index-docs.ts'
+import { dirDocs, githubDocs } from './docs-source.ts'
+import { refreshDocs } from './index-docs.ts'
 import { memoryStore, qdrantStore } from './vectorstore.ts'
 
 const account = { riotId: 'Hide on bush#KR1', platform: 'KR', enabled: true, checkedMinutesAgo: 3 }
@@ -66,6 +67,8 @@ test('종료 시각을 모르는 기록만 있으면 스트리머로 단정하�
 
 async function docsDir(files: Record<string, string>) {
   const dir = await mkdtemp(join(tmpdir(), 'support-docs-'))
+  await mkdir(join(dir, 'features'), { recursive: true })
+  await writeFile(join(dir, 'overview.md'), '# 개요\n\n와딩 앱 개요')
   for (const [name, content] of Object.entries(files)) {
     await mkdir(join(dir, name, '..'), { recursive: true })
     await writeFile(join(dir, name), content)
@@ -81,7 +84,8 @@ test('색인한 문서에서 질문과 가까운 조각을 찾아 답한다', as
   try {
     const embedder = mockEmbedder()
     const store = memoryStore()
-    assert.equal(await indexDocs(dir, embedder, store), 2)
+    const refreshed = await refreshDocs(dirDocs(dir), embedder, store)
+    assert.deepEqual(refreshed.changed && refreshed.chunks, 3)
     let seen = ''
     const generate = async (_system: string, prompt: string) => {
       seen = prompt
@@ -97,11 +101,11 @@ test('색인한 문서에서 질문과 가까운 조각을 찾아 답한다', as
 })
 
 test('관련 조각이 없거나 모델이 NOT_FOUND 면 모른다고 한다', async () => {
-  const dir = await docsDir({ 'a.md': '# 솔랭 알림\n\n솔랭 알림 안내' })
+  const dir = await docsDir({ 'features/a.md': '# 솔랭 알림\n\n솔랭 알림 안내' })
   try {
     const embedder = mockEmbedder()
     const store = memoryStore()
-    await indexDocs(dir, embedder, store)
+    await refreshDocs(dirDocs(dir), embedder, store)
     const never = async () => assert.fail('호출되면 안 됩니다')
     assert.deepEqual(await answerQuestion('zzz qqq', { embedder, store, generate: never, minScore: 0.9 }), { found: false })
     const unsure = async () => NOT_FOUND
@@ -111,17 +115,55 @@ test('관련 조각이 없거나 모델이 NOT_FOUND 면 모른다고 한다', a
   }
 })
 
-test('빈 문서 폴더는 색인하지 않는다', async () => {
-  const dir = await docsDir({})
+test('문서가 바뀌지 않았으면 다시 임베딩하지 않는다', async () => {
+  const dir = await docsDir({ 'features/a.md': '# 솔랭 알림\n\n안내' })
   try {
-    await assert.rejects(() => indexDocs(dir, mockEmbedder(), memoryStore()))
-    assert.deepEqual(await collectChunks(dir), [])
+    let calls = 0
+    const base = mockEmbedder()
+    const embedder = { ...base, embed: async (...args: Parameters<typeof base.embed>) => (calls++, base.embed(...args)) }
+    const store = memoryStore()
+    assert.equal((await refreshDocs(dirDocs(dir), embedder, store)).changed, true)
+    assert.equal((await refreshDocs(dirDocs(dir), embedder, store)).changed, false)
+    assert.equal(calls, 1)
+    await writeFile(join(dir, 'features', 'a.md'), '# 솔랭 알림\n\n바뀐 안내')
+    assert.equal((await refreshDocs(dirDocs(dir), embedder, store)).changed, true)
+    assert.equal(calls, 2)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })
 
-test('qdrant 저장소는 컬렉션을 만들고 점을 넣고 검색한다', async () => {
+test('github 문서는 목록의 sha 가 같으면 내려받지 않고 바뀌면 받는다', async () => {
+  const requested: string[] = []
+  let sha = 'aaa'
+  const fake = (async (input: string | URL | Request) => {
+    const url = String(input)
+    requested.push(url)
+    if (url.includes('/contents/wiki/features')) {
+      return Response.json([
+        { name: 'home.md', path: 'wiki/features/home.md', sha, type: 'file', download_url: 'https://raw.example/home.md' },
+        { name: 'index.md', path: 'wiki/features/index.md', sha: 'x', type: 'file', download_url: 'https://raw.example/index.md' },
+        { name: 'sub', path: 'wiki/features/sub', sha: 'y', type: 'dir', download_url: null },
+      ])
+    }
+    if (url.includes('/contents/wiki/overview.md')) {
+      return Response.json({ name: 'overview.md', path: 'wiki/overview.md', sha: 'ov', type: 'file', download_url: 'https://raw.example/overview.md' })
+    }
+    return new Response(`본문 ${url}`)
+  }) as typeof fetch
+  const source = githubDocs('o/r', 'main', fake)
+  const first = await source.snapshot()
+  assert.deepEqual(first?.files.map((file) => file.path), ['features/home.md', 'overview.md'])
+  assert.equal(requested.some((url) => url.includes('index.md') && url.startsWith('https://raw')), false)
+  const before = requested.length
+  assert.equal(await source.snapshot(first?.version), null)
+  assert.equal(requested.length - before, 2)
+  sha = 'bbb'
+  const changed = await source.snapshot(first?.version)
+  assert.notEqual(changed?.version, first?.version)
+})
+
+async function withFakeQdrant(initialAlias: string | null, run: (url: string, calls: { method: string; url: string; body: unknown }[]) => Promise<void>) {
   const calls: { method: string; url: string; body: unknown }[] = []
   const fake = createServer((req, res) => {
     const chunks: Buffer[] = []
@@ -130,26 +172,58 @@ test('qdrant 저장소는 컬렉션을 만들고 점을 넣고 검색한다', as
       const raw = Buffer.concat(chunks).toString()
       calls.push({ method: req.method ?? '', url: req.url ?? '', body: raw ? JSON.parse(raw) : undefined })
       res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify({ result: req.url?.endsWith('/search') ? [{ score: 0.9, payload: { source: 'a', heading: 'h', text: 't' } }] : true }))
+      if (req.url === '/aliases') {
+        const aliases = initialAlias ? [{ alias_name: 'support_docs', collection_name: initialAlias }] : []
+        res.end(JSON.stringify({ result: { aliases } }))
+      } else if (req.url?.endsWith('/search')) {
+        res.end(JSON.stringify({ result: [{ score: 0.9, payload: { source: 'a', heading: 'h', text: 't' } }] }))
+      } else {
+        res.end(JSON.stringify({ result: true }))
+      }
     })
   })
   await new Promise<void>((resolve) => fake.listen(0, resolve))
   try {
-    const store = qdrantStore(`http://127.0.0.1:${(fake.address() as AddressInfo).port}`, 'docs', 'k')
-    await store.reset(3)
-    await store.upsert([{ id: 0, vector: [1, 0, 0], payload: { source: 'a', heading: 'h', text: 't' } }])
-    const hits = await store.search([1, 0, 0], 2)
-    assert.deepEqual(hits, [{ score: 0.9, payload: { source: 'a', heading: 'h', text: 't' } }])
-    assert.deepEqual(calls.map((call) => `${call.method} ${call.url}`), [
-      'DELETE /collections/docs',
-      'PUT /collections/docs',
-      'PUT /collections/docs/points?wait=true',
-      'POST /collections/docs/points/search',
-    ])
-    assert.deepEqual(calls[1].body, { vectors: { size: 3, distance: 'Cosine' } })
+    await run(`http://127.0.0.1:${(fake.address() as AddressInfo).port}`, calls)
   } finally {
     fake.close()
   }
+}
+
+const point = { id: 0, vector: [1, 0, 0], payload: { source: 'a', heading: 'h', text: 't' } }
+
+test('qdrant: 처음 색인하면 새 컬렉션을 채우고 별칭을 만든다', async () => {
+  await withFakeQdrant(null, async (url, calls) => {
+    const store = qdrantStore(url, 'support_docs', 'k')
+    assert.equal(await store.activeVersion(), null)
+    await store.replace('v1', 3, [point])
+    assert.deepEqual(calls.slice(1).map((call) => `${call.method} ${call.url}`), [
+      'GET /aliases',
+      'DELETE /collections/support_docs_v1',
+      'PUT /collections/support_docs_v1',
+      'PUT /collections/support_docs_v1/points?wait=true',
+      'POST /collections/aliases',
+    ])
+    assert.deepEqual(calls.find((call) => call.url === '/collections/support_docs_v1' && call.method === 'PUT')?.body, { vectors: { size: 3, distance: 'Cosine' } })
+    assert.deepEqual(calls.at(-1)?.body, { actions: [{ create_alias: { collection_name: 'support_docs_v1', alias_name: 'support_docs' } }] })
+    assert.deepEqual(await store.search([1, 0, 0], 2), [{ score: 0.9, payload: { source: 'a', heading: 'h', text: 't' } }])
+  })
+})
+
+test('qdrant: 이미 별칭이 있으면 한 요청으로 바꾸고 옛 컬렉션을 지운다', async () => {
+  await withFakeQdrant('support_docs_old', async (url, calls) => {
+    const store = qdrantStore(url, 'support_docs')
+    assert.equal(await store.activeVersion(), 'old')
+    await store.replace('v2', 3, [point])
+    const swap = calls.find((call) => call.url === '/collections/aliases')
+    assert.deepEqual(swap?.body, {
+      actions: [
+        { delete_alias: { alias_name: 'support_docs' } },
+        { create_alias: { collection_name: 'support_docs_v2', alias_name: 'support_docs' } },
+      ],
+    })
+    assert.deepEqual(calls.at(-1) && `${calls.at(-1)?.method} ${calls.at(-1)?.url}`, 'DELETE /collections/support_docs_old')
+  })
 })
 
 const fakeDb: SupportDb = {
@@ -234,9 +308,8 @@ test('같은 IP 가 한도를 넘기면 429', async () => {
 test('질문 경로는 길이를 제한하고 답을 돌려준다', async () => {
   const embedder = mockEmbedder()
   const store = memoryStore()
-  await store.reset(128)
   const [vector] = await embedder.embed(['솔랭 알림 안내'], 'document')
-  await store.upsert([{ id: 0, vector, payload: { source: 'a', heading: '솔랭 알림', text: '솔랭 알림 안내' } }])
+  await store.replace('v1', 128, [{ id: 0, vector, payload: { source: 'a', heading: '솔랭 알림', text: '솔랭 알림 안내' } }])
   const app = await start({
     hourlyLimitPerIp: 100,
     answer: { embedder, store, generate: async () => '설정에서 켜세요', minScore: 0.1 },

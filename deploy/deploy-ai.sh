@@ -36,19 +36,6 @@ ensure_qdrant() {
     --network "$NETWORK" -v warding-qdrant:/qdrant/storage "$QDRANT_IMAGE" >/dev/null
 }
 
-index_docs() {
-  i=0
-  while [ "$i" -lt 10 ]; do
-    if docker exec "$NAME" node src/support/cli.ts docs; then
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 3
-  done
-  echo "docs indexing failed; the support bot will answer 'not found' until it succeeds" >&2
-  return 1
-}
-
 wait_healthy() {
   i=0
   while [ "$i" -lt 20 ]; do
@@ -66,7 +53,6 @@ docker pull "$IMAGE"
 ensure_qdrant
 
 if start "$IMAGE" && wait_healthy; then
-  index_docs || true
   echo "deployed $IMAGE"
   exit 0
 fi

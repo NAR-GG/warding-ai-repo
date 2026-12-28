@@ -6,8 +6,8 @@ export type Hit = { score: number; payload: Payload }
 
 export type VectorStore = {
   name: string
-  reset(size: number): Promise<void>
-  upsert(points: Point[]): Promise<void>
+  activeVersion(): Promise<string | null>
+  replace(version: string, size: number, points: Point[]): Promise<void>
   search(vector: number[], limit: number): Promise<Hit[]>
 }
 
@@ -24,17 +24,17 @@ function cosine(a: number[], b: number[]) {
 }
 
 export function memoryStore(): VectorStore {
-  let points: Point[] = []
+  let current: { version: string; points: Point[] } | null = null
   return {
     name: 'memory',
-    async reset() {
-      points = []
+    async activeVersion() {
+      return current?.version ?? null
     },
-    async upsert(next) {
-      points.push(...next)
+    async replace(version, _size, points) {
+      current = { version, points: [...points] }
     },
     async search(vector, limit) {
-      return points
+      return (current?.points ?? [])
         .map((point) => ({ score: cosine(vector, point.vector), payload: point.payload }))
         .sort((a, b) => b.score - a.score)
         .slice(0, limit)
@@ -42,32 +42,57 @@ export function memoryStore(): VectorStore {
   }
 }
 
-export function qdrantStore(baseUrl: string, collection = 'support_docs', apiKey = process.env.QDRANT_API_KEY): VectorStore {
-  const root = `${baseUrl.replace(/\/$/, '')}/collections/${encodeURIComponent(collection)}`
-  async function call(path: string, method: string, body?: unknown) {
+export function qdrantStore(baseUrl: string, alias = 'support_docs', apiKey = process.env.QDRANT_API_KEY): VectorStore {
+  const root = baseUrl.replace(/\/$/, '')
+  const prefix = `${alias}_`
+
+  async function call<T = { result?: unknown }>(path: string, method: string, body?: unknown, allowMissing = false): Promise<T | null> {
     const response = await fetch(`${root}${path}`, {
       method,
       headers: { 'content-type': 'application/json', ...(apiKey ? { 'api-key': apiKey } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(20_000),
     })
-    if (!response.ok) throw new Error(`qdrant ${method} ${path || '/'} ${response.status}`)
-    return response.json() as Promise<{ result?: unknown }>
+    if (allowMissing && response.status === 404) return null
+    if (!response.ok) throw new Error(`qdrant ${method} ${path} ${response.status}`)
+    return (await response.json()) as T
   }
+
+  async function activeCollection() {
+    const body = await call<{ result: { aliases: { alias_name: string; collection_name: string }[] } }>('/aliases', 'GET')
+    return body?.result.aliases.find((item) => item.alias_name === alias)?.collection_name ?? null
+  }
+
   return {
     name: 'qdrant',
-    async reset(size) {
-      await fetch(root, { method: 'DELETE', headers: apiKey ? { 'api-key': apiKey } : {}, signal: AbortSignal.timeout(10_000) })
-      await call('', 'PUT', { vectors: { size, distance: 'Cosine' } })
+    async activeVersion() {
+      const collection = await activeCollection()
+      return collection?.startsWith(prefix) ? collection.slice(prefix.length) : null
     },
-    async upsert(points) {
+    async replace(version, size, points) {
+      const next = `${prefix}${version}`
+      const previous = await activeCollection()
+      await call(`/collections/${encodeURIComponent(next)}`, 'DELETE', undefined, true)
+      await call(`/collections/${encodeURIComponent(next)}`, 'PUT', { vectors: { size, distance: 'Cosine' } })
       for (let start = 0; start < points.length; start += 64) {
-        await call('/points?wait=true', 'PUT', { points: points.slice(start, start + 64) })
+        await call(`/collections/${encodeURIComponent(next)}/points?wait=true`, 'PUT', { points: points.slice(start, start + 64) })
       }
+      await call('/collections/aliases', 'POST', {
+        actions: [
+          ...(previous ? [{ delete_alias: { alias_name: alias } }] : []),
+          { create_alias: { collection_name: next, alias_name: alias } },
+        ],
+      })
+      if (previous && previous !== next) await call(`/collections/${encodeURIComponent(previous)}`, 'DELETE', undefined, true)
     },
     async search(vector, limit) {
-      const body = await call('/points/search', 'POST', { vector, limit, with_payload: true })
-      return (body.result as { score: number; payload: Payload }[]).map(({ score, payload }) => ({ score, payload }))
+      const body = await call<{ result: { score: number; payload: Payload }[] }>(
+        `/collections/${encodeURIComponent(alias)}/points/search`,
+        'POST',
+        { vector, limit, with_payload: true },
+        true,
+      )
+      return (body?.result ?? []).map(({ score, payload }) => ({ score, payload }))
     },
   }
 }

@@ -73,8 +73,8 @@ docker stats --no-stream
 
 ## 문의 봇 (RAG + 읽기 전용 DB 조회)
 
-- **답변(RAG):** `docs/` 의 기능 문서(`warding-mobile-repo/wiki/features` 복사본)를 조각내 Gemini 임베딩으로 Qdrant 에 넣고, 질문과 가까운 조각만 모델에 넘긴다. 배포 때마다 `deploy-ai.sh` 가 다시 색인한다. 문서를 고치려면 `pnpm sync-docs <wiki 경로>` 로 `docs/` 를 갱신해 PR 에 넣는다.
-- **위키 자동 동기화:** `sync-docs` 워크플로우가 6시간마다(수동 실행도 가능) `warding-mobile-repo` `main` 의 `wiki/features`·`overview.md` 를 읽어 `docs/` 와 다르면 `sync/support-docs` 브랜치로 PR 을 올리거나 갱신한다. 두 레포가 모두 공개라 비밀 키가 필요 없다. PR 을 머지하면 배포가 돌고 색인이 다시 만들어진다. 사용자에게 보여도 되는 내용인지 보고 머지한다. 이 PR 은 `GITHUB_TOKEN` 으로 만들어져 PR 용 CI 가 자동으로 돌지 않는다(레포 설정에서 Actions 의 PR 생성이 허용돼 있어야 한다). 위키를 고친 즉시 반영하려면 Actions 에서 `sync-docs` 를 수동 실행한다.
+- **답변(RAG):** 서버가 시작할 때와 30분마다 `NAR-GG/warding-mobile-repo` `main` 의 `wiki/features`·`overview.md` 를 GitHub 에서 직접 읽는다(공개 저장소라 토큰이 필요 없다). 파일 목록의 sha 가 지난번과 같으면 아무것도 하지 않고, 바뀌었으면 제목 단위로 쪼개 Gemini 임베딩으로 새 Qdrant 컬렉션에 넣은 뒤 별칭(`support_docs`)을 한 번에 바꾸고 옛 컬렉션을 지운다. 그래서 위키를 `main` 에 머지하면 30분 안에 배포 없이 봇에 반영되고, 교체 중에도 검색이 끊기지 않는다. 갱신이 실패하면 지난 색인을 그대로 쓴다. GitHub 무인증 API 는 시간당 60회라 갱신 한 번에 2회를 쓰는 30분 주기는 안전하다.
+  - 로컬에서 쓰는 중인 위키를 시험하려면 `SUPPORT_DOCS_DIR=<wiki 폴더>` 를 준다(GitHub 대신 그 폴더를 읽는다). `pnpm index-docs` 는 같은 갱신을 한 번 즉시 실행한다.
 - **진단(DB):** 선수·계정 단위로만 읽는다. 쓰는 테이블은 `players`, `player_riot_account`, `player_solo_rank_game`, `player_solo_rank_push_delivery` 뿐이고 회원·기기 테이블은 읽지 않는다. 읽기 전용 계정에는 이 네 테이블의 `SELECT` 만 준다.
 - **Qdrant:** 같은 EC2 의 컨테이너(`warding-qdrant`, 512MB)이고 포트를 호스트에 열지 않는다. 두 컨테이너는 `warding` 네트워크로만 통신한다. `QDRANT_IMAGE` 는 확인한 버전 태그로 고정해 쓴다.
 - **스트리머 모드 판정은 추정이다.** 최근 30일 기록의 80% 이상이 "게임이 끝난 뒤에 감지"(`detected_at` 이 `game_ended_at` 보다 60초 이상 앞서지 않음)이면 스트리머 모드로 본다. 실제 스트리머 계정으로 확인한 뒤 기준을 조정한다.
