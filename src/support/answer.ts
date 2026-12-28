@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel } from '@google/genai'
 import type { Embedder } from './embed.ts'
 import type { VectorStore } from './vectorstore.ts'
 
@@ -24,8 +24,15 @@ export function geminiGenerate(model = process.env.GEMINI_TEXT_MODEL): Generate 
     const response = await new GoogleGenAI({ apiKey }).models.generateContent({
       model,
       contents: prompt,
-      config: { systemInstruction: system, temperature: 0.2, maxOutputTokens: 600 },
+      config: {
+        systemInstruction: system,
+        temperature: 0.2,
+        maxOutputTokens: 1500,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
     })
+    const finish = response.candidates?.[0]?.finishReason
+    if (finish !== undefined && finish !== 'STOP') throw new Error(`gemini 응답이 정상 종료되지 않았습니다: ${finish}`)
     return response.text?.trim() ?? ''
   }
 }
