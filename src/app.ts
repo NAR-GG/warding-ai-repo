@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage } from 'node:http'
 import { MAX_IMAGE_BYTES, type GeneratedImage, type ImageAdapter, type ReferencePhoto } from './image/adapter.ts'
 import { PRODUCTS, type Product } from './products.ts'
 import { STYLES, buildPrompt, buildRevisionPrompt, type PosterTexts, type Style } from './prompts.ts'
+import { createSupportRoutes, type SupportDeps } from './support/routes.ts'
 
 type Meta = { product: Product; root: string; revision: boolean }
 
@@ -24,6 +25,7 @@ export type AppOptions = {
   dailyGenerationsPerIp: number
   maxConcurrent: number
   trustProxy?: boolean
+  support?: SupportDeps
 }
 
 const HOUR = 3_600_000
@@ -99,6 +101,7 @@ function clientIp(req: IncomingMessage, trustProxy: boolean) {
 }
 
 export function createApp(options: AppOptions) {
+  const support = options.support && createSupportRoutes(options.support)
   const jobs = new Map<string, Entry>()
   const chains = new Map<string, Chain>()
   const hits = new Map<string, number[]>()
@@ -256,6 +259,8 @@ export function createApp(options: AppOptions) {
         const entry = jobs.get(match[1])
         return entry ? send(200, view(entry)) : send(404, { error: 'not_found' })
       }
+
+      if (support && (await support(req, url.pathname, clientIp(req, options.trustProxy ?? false), () => readJson(req), send))) return
 
       send(404, { error: 'not_found' })
     } catch (error) {

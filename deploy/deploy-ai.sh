@@ -7,6 +7,10 @@ ENV_FILE="${ENV_FILE:-/etc/warding/ai.env}"
 NAME=warding-ai
 PORT=4000
 MEMORY="${MEMORY:-512m}"
+NETWORK=warding
+QDRANT=warding-qdrant
+QDRANT_IMAGE="${QDRANT_IMAGE:-qdrant/qdrant:v1.21.0}"
+QDRANT_MEMORY="${QDRANT_MEMORY:-512m}"
 
 registry="${IMAGE%%/*}"
 region="$(echo "$registry" | cut -d. -f4)"
@@ -18,7 +22,18 @@ start() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" --restart unless-stopped \
     --memory "$MEMORY" --memory-swap "$MEMORY" \
-    --env-file "$ENV_FILE" -p "127.0.0.1:${PORT}:4000" "$1" >/dev/null
+    --network "$NETWORK" --env-file "$ENV_FILE" -p "127.0.0.1:${PORT}:4000" "$1" >/dev/null
+}
+
+ensure_qdrant() {
+  docker network create "$NETWORK" >/dev/null 2>&1 || true
+  if [ "$(docker inspect --format '{{.State.Running}}' "$QDRANT" 2>/dev/null || true)" = "true" ]; then
+    return 0
+  fi
+  docker rm -f "$QDRANT" >/dev/null 2>&1 || true
+  docker run -d --name "$QDRANT" --restart unless-stopped \
+    --memory "$QDRANT_MEMORY" --memory-swap "$QDRANT_MEMORY" \
+    --network "$NETWORK" -v warding-qdrant:/qdrant/storage "$QDRANT_IMAGE" >/dev/null
 }
 
 wait_healthy() {
@@ -35,6 +50,7 @@ wait_healthy() {
 
 [ -r "$ENV_FILE" ] || { echo "env file not found: $ENV_FILE" >&2; exit 1; }
 docker pull "$IMAGE"
+ensure_qdrant
 
 if start "$IMAGE" && wait_healthy; then
   echo "deployed $IMAGE"
