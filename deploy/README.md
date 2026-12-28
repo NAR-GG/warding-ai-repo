@@ -41,6 +41,15 @@ docker stats --no-stream
    DAILY_LIMIT=100
    MAX_CONCURRENT=3
    GEMINI_API_KEY=<서버에서 입력>
+   QDRANT_URL=http://warding-qdrant:6333
+   GEMINI_TEXT_MODEL=<서버에서 확인한 텍스트 모델 이름>
+   GEMINI_EMBEDDING_MODEL=<서버에서 확인한 임베딩 모델 이름>
+   SUPPORT_MIN_SCORE=0.5
+   SUPPORT_DB_HOST=<읽기 전용 DB 호스트>
+   SUPPORT_DB_PORT=3306
+   SUPPORT_DB_USER=<읽기 전용 계정>
+   SUPPORT_DB_PASSWORD=<서버에서 입력>
+   SUPPORT_DB_NAME=<DB 이름>
    ```
    `NODE_ENV=production` 이므로 `GEMINI_API_KEY` 가 비어 있으면 컨테이너가 시작하지 않는다(가짜 이미지로 조용히 동작하지 않게 하려는 장치).
 2. 웹 nginx 설정(`/etc/nginx/conf.d/warding-web.conf`)의 `server` 블록 안에 `deploy/nginx-ai-location.conf` 내용을 넣고
@@ -61,6 +70,14 @@ docker stats --no-stream
 - 배포: `src/**`·`package.json`·`Dockerfile`·`deploy/**` 를 바꾼 PR 이 `main` 에 머지되면 자동이다. 수동 실행은 Actions 탭의 `deploy` → `Run workflow`.
 - 롤백: 같은 워크플로우를 `image_tag` 에 **이전 커밋 SHA** 로 실행한다. ECR 에 남아 있는 태그만 된다.
 - 헬스체크 실패 시 이전 이미지를 같은 설정으로 다시 띄우고 배포를 실패 처리한다. 배포·재시작 중에는 진행 중인 작업이 사라진다.
+
+## 문의 봇 (RAG + 읽기 전용 DB 조회)
+
+- **답변(RAG):** `docs/` 의 기능 문서(`warding-mobile-repo/wiki/features` 복사본)를 조각내 Gemini 임베딩으로 Qdrant 에 넣고, 질문과 가까운 조각만 모델에 넘긴다. 배포 때마다 `deploy-ai.sh` 가 다시 색인한다. 문서를 고치려면 `pnpm sync-docs <wiki 경로>` 로 `docs/` 를 갱신해 PR 에 넣는다.
+- **진단(DB):** 선수·계정 단위로만 읽는다. 쓰는 테이블은 `players`, `player_riot_account`, `player_solo_rank_game`, `player_solo_rank_push_delivery` 뿐이고 회원·기기 테이블은 읽지 않는다. 읽기 전용 계정에는 이 네 테이블의 `SELECT` 만 준다.
+- **Qdrant:** 같은 EC2 의 컨테이너(`warding-qdrant`, 512MB)이고 포트를 호스트에 열지 않는다. 두 컨테이너는 `warding` 네트워크로만 통신한다. `QDRANT_IMAGE` 는 확인한 버전 태그로 고정해 쓴다.
+- **스트리머 모드 판정은 추정이다.** 최근 30일 기록의 80% 이상이 "게임이 끝난 뒤에 감지"(`detected_at` 이 `game_ended_at` 보다 60초 이상 앞서지 않음)이면 스트리머 모드로 본다. 실제 스트리머 계정으로 확인한 뒤 기준을 조정한다.
+- **시간대:** 진단이 `NOW()` 와 `detected_at` 의 차를 DB 안에서 계산하므로, 백엔드(JVM)와 DB 세션 시간대가 같아야 맞다. 서버에서 한 번 확인한다.
 
 ## 웹 연결 (이 PR 범위 밖, AI 서버가 뜬 뒤 별도 PR)
 

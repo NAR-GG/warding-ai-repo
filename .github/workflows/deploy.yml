@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'docs/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'Dockerfile'
