@@ -19,6 +19,7 @@ const ROUTES = new Set(['/api/support/ask', '/api/support/players', '/api/suppor
 const HOUR = 3_600_000
 const MAX_QUESTION = 300
 const MAX_NAME = 30
+const MAX_IDS = 30
 const MAX_RELAY = 1000
 const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
@@ -130,9 +131,11 @@ export function createSupportRoutes(deps: SupportDeps) {
 
     try {
       if (path === '/api/support/players') {
-        const name = text(body.name, MAX_NAME)
-        if (!name) return send(400, { error: 'invalid_input' }), true
-        const players = await db.searchPlayers(name)
+        const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(Number))] : null
+        const name = ids ? null : text(body.name, MAX_NAME)
+        const invalidIds = ids !== null && (ids.length === 0 || ids.length > MAX_IDS || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
+        if (invalidIds || (ids === null && !name)) return send(400, { error: 'invalid_input' }), true
+        const players = ids ? await db.playersByIds(ids) : await db.searchPlayers(name as string)
         send(200, { players: players.map((player) => ({ ...player, summary: playerSummary(player) })), ...playersReply(players) })
         return true
       }

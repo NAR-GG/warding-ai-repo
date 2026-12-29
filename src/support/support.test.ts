@@ -236,6 +236,9 @@ test('qdrant: 이미 별칭이 있으면 한 요청으로 바꾸고 옛 컬렉�
 })
 
 const fakeDb: SupportDb = {
+  async playersByIds(ids) {
+    return ids.includes(7) ? [{ id: 7, name: 'Faker', accounts: [{ riotId: 'Hide on bush#KR1', platform: 'KR', enabled: true }] }] : []
+  },
   async searchPlayers(name) {
     return name === 'Faker' ? [{ id: 7, name: 'Faker', accounts: [{ riotId: 'Hide on bush#KR1', platform: 'KR', enabled: true }] }] : []
   },
@@ -626,3 +629,19 @@ test('/diagnose 날짜 방식: 날짜·계정 서버로 진단하고 잘못된 �
     app.close()
   }
 })
+
+test('players 경로: 선수 번호 목록으로 계정까지 한 번에 받고 잘못된 목록은 막는다', async () => {
+  const app = await start({ hourlyLimitPerIp: 60, db: fakeDb } as never)
+  try {
+    const ok = await (await app.post('/api/support/players', { ids: [7, 7, 99] })).json()
+    assert.equal(ok.players.length, 1)
+    assert.equal(ok.players[0].accounts[0].platform, 'KR')
+    for (const ids of [[], ['x'], [0], [-1], [1.5], Array.from({ length: 31 }, (_, i) => i + 1)]) {
+      assert.equal((await app.post('/api/support/players', { ids })).status, 400, JSON.stringify(ids))
+    }
+    assert.equal((await app.post('/api/support/players', {})).status, 400)
+  } finally {
+    app.close()
+  }
+})
+
