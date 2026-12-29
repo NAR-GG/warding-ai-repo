@@ -7,6 +7,7 @@ export type AccountCheck = { status: 'exists_same' | 'exists_other' | 'missing';
 
 export type SupportDb = {
   searchPlayers(name: string): Promise<PlayerMatch[]>
+  playersByIds(ids: number[]): Promise<PlayerMatch[]>
   soloRankFacts(playerId: number): Promise<SoloRankFacts | null>
   /** 고른 날짜(YYYY-MM-DD, DB 시간대 기준)에 한 솔랭만 본다. `platform` 을 주면 그 서버 계정의 게임만 본다. */
   soloRankDayFacts(playerId: number, date: string, platform: string | null): Promise<DayFacts | null>
@@ -30,24 +31,33 @@ export function bit(value: unknown): boolean {
 }
 
 export function mysqlDb(pool: Pool): SupportDb {
+  async function withAccounts(players: Row[]): Promise<PlayerMatch[]> {
+    if (players.length === 0) return []
+    const [accounts] = await pool.query<Row[]>(
+      'SELECT player_id, riot_id, platform, enabled FROM player_riot_account WHERE player_id IN (?) ORDER BY primary_account DESC, id',
+      [players.map((player) => player.id)],
+    )
+    return players.map((player) => ({
+      id: Number(player.id),
+      name: String(player.name),
+      accounts: accounts
+        .filter((account) => account.player_id === player.id)
+        .map((account) => ({ riotId: String(account.riot_id), platform: String(account.platform), enabled: bit(account.enabled) })),
+    }))
+  }
+
   return {
     async searchPlayers(name) {
       const [players] = await pool.query<Row[]>(
         'SELECT player_id AS id, player_name AS name FROM players WHERE player_name LIKE ? ORDER BY (player_name = ?) DESC, player_name LIMIT ?',
         [`%${escapeLike(name)}%`, name, MAX_PLAYERS],
       )
-      if (players.length === 0) return []
-      const [accounts] = await pool.query<Row[]>(
-        'SELECT player_id, riot_id, platform, enabled FROM player_riot_account WHERE player_id IN (?) ORDER BY primary_account DESC, id',
-        [players.map((player) => player.id)],
-      )
-      return players.map((player) => ({
-        id: Number(player.id),
-        name: String(player.name),
-        accounts: accounts
-          .filter((account) => account.player_id === player.id)
-          .map((account) => ({ riotId: String(account.riot_id), platform: String(account.platform), enabled: bit(account.enabled) })),
-      }))
+      return withAccounts(players)
+    },
+
+    async playersByIds(ids) {
+      const [players] = await pool.query<Row[]>('SELECT player_id AS id, player_name AS name FROM players WHERE player_id IN (?) ORDER BY player_name', [ids])
+      return withAccounts(players)
     },
 
     async soloRankFacts(playerId) {
